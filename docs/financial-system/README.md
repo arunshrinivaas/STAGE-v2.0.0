@@ -30,21 +30,28 @@ sequenceDiagram
     participant SettleSvc as financial_settlement.py
     participant DB as SQLite (bookings, digital_passes, settlements, outbox)
 
-    Audience->>API: POST /api/events/{id}/book (ticket_count = N, attendees)
+    Audience->>API: POST /api/events/{id}/book (Simulated Payment, ticket_count = N)
     API->>DB: BEGIN IMMEDIATE capacity check & decrement available_seats
     API->>PassSvc: issue_digital_passes_for_booking(N)
     PassSvc->>DB: Insert N unique HMAC-SHA256 signed passes (STG-PASS-*)
-    API->>SettleSvc: Record Model 1 settlement & immutable 70/15/15 snapshot
+    API->>SettleSvc: Record Model 1 settlement on Net Distributable Revenue (70/15/15)
     SettleSvc->>DB: Insert financial_settlements, settlement_allocations, settlement_ledger, contributions
     API->>DB: Record booking.created, settlement.*, payment.simulated_transaction in event_outbox
     API-->>Audience: Booking confirmation + N verifiable digital passes
 
-    Note over Audience,DB: Cancellation & Reversal Path
-    Audience->>API: POST /api/bookings/{booking_id}/cancel
-    API->>DB: Restore seats, mark passes cancelled, record refund
+    Note over Audience,DB: Event Completion or Cancellation & Settlement Reversal
+    Audience->>API: POST /api/bookings/{booking_id}/cancel (or Event Cancellation)
+    API->>DB: Restore seats, mark passes cancelled, record simulated refund
     API->>SettleSvc: Reverse settlement & append reversal ledger entries
     SettleSvc->>DB: Update settlement status = reversed + record settlement.reversed in outbox
 ```
+
+---
+
+## Related Documentation
+- [Event Models & Municipal Workflow](../event-models/README.md)
+- [Event-Driven Architecture (Kafka Outbox)](../event-driven-architecture/README.md)
+- [Database Schema & Migrations](../database/README.md)
 
 ---
 

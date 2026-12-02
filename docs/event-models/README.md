@@ -14,22 +14,17 @@ Implemented in `backend/app/routers/talent.py`, `frontend/src/app/dashboard/prov
 - Venue Providers publish Open Talent showcase opportunities (`MAX_APPLICATIONS_PER_SHOWCASE = 10`).
 - Performers browse opportunities, submit applications (`POST /api/talent/opportunities/{id}/apply`), edit or withdraw, and track status history. Duplicate active applications by the same performer are rejected.
 - Venue Providers / Organisers / Admins review, shortlist, approve, or reject applications (`PATCH /api/talent/applications/{id}/status`).
-- Audience members RSVP for free showcase seats without ticket charges.
+- Audience members submit **free RSVPs** (`0` ticket charge, no paid booking or Model 1 revenue split).
 
 ```mermaid
-stateDiagram-v2
-    [*] --> submitted: Performer submits application
-    submitted --> under_review: Host begins review
-    submitted --> withdrawn: Performer withdraws
-    under_review --> shortlisted: Host shortlists
-    under_review --> rejected: Host declines
-    under_review --> withdrawn: Performer withdraws
-    shortlisted --> approved: Host approves slot
-    shortlisted --> rejected: Host declines
-    shortlisted --> withdrawn: Performer withdraws
-    approved --> [*]
-    rejected --> [*]
-    withdrawn --> [*]
+flowchart LR
+    Provider["Venue Provider"] -->|"1. Publish Open Talent Opportunity"| Opp["Model 2 Showcase Event"]
+    Performer["Performer"] -->|"2. Submit Application (max 10/showcase)"| App["Application: submitted"]
+    App -->|"3. Host Review"| Review{"Provider / Organiser Decision"}
+    Review -->|"Shortlist / Approve"| Approved["approved (Lineup Confirmed)"]
+    Review -->|"Decline"| Rejected["rejected"]
+    App -->|"Performer Withdraws"| Withdrawn["withdrawn"]
+    Audience["Audience"] -->|"4. Free Audience RSVP (No Paid Charge)"| Pass["Free Digital Pass (STG-PASS-*)"]
 ```
 
 ---
@@ -37,21 +32,25 @@ stateDiagram-v2
 ## 3. Model 3 — Community Events & Voluntary Donations (`model_3_community`)
 
 Community gatherings and free cultural events with optional voluntary cause donations (`POST /api/causes/{id}/contribute` or event-linked contributions):
-- Attendance passes are free; audiences may optionally contribute any amount toward the linked cause.
+- Attendance passes are free (`free pass booking`, never paid ticket revenue).
+- Audiences may optionally contribute any voluntary amount toward the linked cause.
 - **100%** of voluntary donations are credited directly to the cause (`contributions` + `donation.simulated_transaction` outbox telemetry).
 
 ```mermaid
 sequenceDiagram
     actor Audience
     participant UI as Discovery / Cause Modal
-    participant API as FastAPI (causes.py / events.py)
-    participant DB as SQLite (causes, contributions, event_outbox)
+    participant API as FastAPI (events.py / causes.py)
+    participant DB as SQLite (bookings, digital_passes, causes, contributions, event_outbox)
 
-    Audience->>UI: RSVP to Model 3 Event or Select Cause Donation
+    Audience->>UI: Book Free Community Pass (Model 3)
+    UI->>API: POST /api/events/{id}/book (Free Pass, amount = 0)
+    API->>DB: Issue free digital pass (no ticket revenue split)
+    Audience->>UI: Optional Voluntary Cause Donation
     UI->>API: POST /api/causes/{cause_id}/contribute (amount, event_id)
-    API->>DB: Insert contributions row (100% Cause share) & increment cause raised_amount
+    API->>DB: Insert contributions row (100% Cause allocation) & increment raised_amount
     API->>DB: Record contribution.recorded & donation.simulated_transaction in event_outbox
-    API-->>UI: Receipt & updated cause progress
+    API-->>UI: Voluntary contribution receipt & updated cause progress
 ```
 
 ---

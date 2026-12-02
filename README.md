@@ -11,10 +11,11 @@ STAGE is a full-stack, event-driven cultural platform that connects **performers
 ## Table of Contents
 
 1. [Problem Statement & Vision](#problem-statement--vision)
-2. [Platform Capabilities & User Roles](#platform-capabilities--user-roles)
+2. [Platform Overview & Roles](#platform-overview--roles)
 3. [Three Event Models](#three-event-models)
-4. [Technology Stack & Rationale](#technology-stack--rationale)
-5. [Architecture & Documentation Index](#architecture--documentation-index)
+4. [System Architecture](#system-architecture)
+5. [Technology Stack & Rationale](#technology-stack--rationale)
+6. [Architecture & Documentation Index](#architecture--documentation-index)
 6. [Multi-Agent System, RAG & MCP](#multi-agent-system-rag--mcp)
 7. [Event-Driven Architecture & Caching](#event-driven-architecture--caching)
 8. [Financial Allocation Rules & Simulated Payments](#financial-allocation-rules--simulated-payments)
@@ -38,7 +39,42 @@ STAGE unifies these workflows into a single platform where:
 
 ---
 
-## Platform Capabilities & User Roles
+## Platform Overview & Roles
+
+STAGE coordinates five primary platform roles plus public event discovery through the **STAGE Web Application (Next.js 16 + React 19)** backed by **FastAPI**:
+
+```mermaid
+flowchart LR
+    subgraph WebApp["STAGE Web App (Next.js 16 + React 19)"]
+        Discovery["Public Discovery (/)"]
+        Audience["Audience"]
+        Performer["Performer"]
+        Provider["Venue Provider"]
+        Organiser["Organiser"]
+        Admin["Admin"]
+    end
+
+    subgraph Models["Three Event Models"]
+        M1["Model 1: Paid Fundraising (Simulated Pay, 70/15/15 Split)"]
+        M2["Model 2: Open Talent (Calls, Applications, Free RSVP)"]
+        M3["Model 3: Community (Free Entry, 100% Cause Donations)"]
+    end
+
+    API["FastAPI Backend (/api/*)"]
+
+    Discovery --> API
+    Organiser -->|"Launch & manage"| M1
+    Organiser -->|"Launch & manage"| M3
+    Provider -->|"Host venues & talent calls"| M2
+    Performer -->|"Pitch venues & apply"| M2
+    Audience -->|"Book paid passes"| M1
+    Audience -->|"Free RSVP"| M2
+    Audience -->|"Free pass & donate"| M3
+    Admin -->|"Oversight & municipal approval"| API
+    M1 --> API
+    M2 --> API
+    M3 --> API
+```
 
 | Role | Workspace Route | Core Capabilities |
 | :--- | :--- | :--- |
@@ -56,6 +92,72 @@ STAGE unifies these workflows into a single platform where:
 1. **Model 1 — Fundraising / Ticketed Performance (`model_1_commercial`):** Paid ticketed events linked to a verified cause with automatic `70% Cause / 15% Performer / 15% Venue Provider` net distributable revenue allocation, multi-attendee HMAC-signed digital passes, and full settlement reversal on cancellation.
 2. **Model 2 — Open Talent & Showcase (`model_2_open_talent`):** Venue-hosted open calls where performers submit applications (up to 10 per showcase), hosts shortlist/approve talent, and audiences RSVP for free passes.
 3. **Model 3 — Community Events & Voluntary Donations (`model_3_community`):** Free community gatherings with optional voluntary cause contributions where `100%` of donations go directly to the cause.
+
+---
+
+## System Architecture
+
+STAGE separates **synchronous HTTP/API request handling** (`-->`) from **asynchronous Kafka event delivery** (`-.->`). Currently, persistence runs on local SQLite (WAL mode) with simulated payment/refund flows; PostgreSQL, GCP Cloud Run, and live payment gateways are planned blueprint targets rather than active integrations.
+
+```mermaid
+flowchart TB
+    subgraph TopRow["Synchronous Web & API Flow"]
+        direction LR
+        subgraph A["A. Presentation"]
+            Browser["Browser"] --> NextApp["Next.js 16 / React 19"] --> Store["StageStoreContext"] --> ApiClient["Typed API Client"]
+        end
+
+        subgraph B["B. API & Application"]
+            FastAPI["FastAPI"] --> Auth["Auth & RBAC"] --> Routers["Domain Routers"] --> Services["Business Services"]
+        end
+
+        ApiClient -->|"Sync HTTPS/REST"| FastAPI
+    end
+
+    subgraph MidRow["Data, Caching & Async Events"]
+        direction LR
+        subgraph C["C. Data & Event Processing"]
+            Redis[("Redis Venue Cache")]
+            SQLite[("SQLite (WAL)")]
+            Outbox[("event_outbox")]
+            Pub["OutboxPublisher"]
+            Kafka[("Kafka: stage.events")]
+            NotifCons["Notification Consumer"]
+            AnalCons["Analytics Consumer"]
+            SQLite -->|"Atomic Write"| Outbox
+            Outbox -.->|"Async Relay"| Pub -.->|"Produce"| Kafka
+            Kafka -.->|"Async"| NotifCons -.-> SQLite
+            Kafka -.->|"Async"| AnalCons -.-> SQLite
+        end
+    end
+
+    subgraph BotRow["Agentic Intelligence & Local Integration"]
+        direction LR
+        subgraph D["D. Agentic Intelligence"]
+            AgentSvc["ADK AgentService"] --> Orch["STAGE Orchestrator"]
+            Orch --> SM["StageMatch"] --> MCP["MCP Venue Server"]
+            Orch --> CA["CivicAssist"] --> Chroma[("ChromaDB RAG")]
+            Orch --> IF["ImpactFlow"]
+            Orch --> LO["LocalOperator"]
+        end
+
+        subgraph E["E. Local Integration"]
+            UCGGw["UCG Gateway"] <-->|"Auth WS"| WS["WebSocket"] <--> Daemon["Local STAGE Daemon"] --> Adapters["Scoped Local Adapters"]
+        end
+
+        LO --> UCGGw
+    end
+
+    Services -->|"ACID SQL"| SQLite
+    Services -->|"Read-Through"| Redis
+    Services -->|"Invoke"| AgentSvc
+    Services -->|"Preview/Sync"| UCGGw
+    MCP --> SQLite
+    MCP --> Redis
+    IF --> SQLite
+```
+
+> **Implementation Notes:** UCG local filesystem inspection is sandboxed to `~/STAGE_Workspace` and native macOS Calendar/Reminders/Notes mutations require single-use approval tokens (`appr-*`); note that `/api/ucg/tools/{status,search,read}` proxy routes currently lack user-scoped auth checks (see [Security & UCG Architecture](docs/security/README.md)).
 
 ---
 

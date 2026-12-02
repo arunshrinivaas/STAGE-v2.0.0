@@ -4,28 +4,28 @@ STAGE embeds an autonomous multi-agent ensemble built with the **Google Agent De
 
 ## 1. Multi-Agent Architecture (`stage_orchestrator`)
 
-Defined in `backend/app/agents/orchestrator.py`, `stage_orchestrator` delegates tasks to four specialist ADK sub-agents:
+Defined in `backend/app/agents/orchestrator.py` and executed via `AgentService` (`backend/app/services/agent_service.py`), `stage_orchestrator` analyzes each request and **selectively delegates** only to the specialist(s) required for the user's intent (not every specialist runs on every request):
 
-1. **`stage_match`** (`backend/app/agents/stage_match/`): Venue discovery, deterministic compatibility scoring, and technical rider alignment.
-2. **`civic_assist`** (`backend/app/agents/civic_assist/`): Regulatory compliance evaluation, acoustic curfew checks, and structured municipal intimation drafting grounded in ChromaDB RAG.
-3. **`impact_flow`** (`backend/app/agents/impact_flow/`): Social impact campaign queries, contribution ledger inspection, and Model 1 (`70/15/15`) / Model 3 (`100%` donation) allocation calculations.
-4. **`local_operator`** (`backend/app/agents/local_operator/`): Local workspace inspection (`~/STAGE_Workspace`) and booking sync via the Unified Context Gateway (UCG).
+1. **`stage_match`** (`backend/app/agents/stage_match/`): Venue discovery, deterministic compatibility scoring, and performer request inspection via MCP (`McpToolset`) and direct venue tools.
+2. **`civic_assist`** (`backend/app/agents/civic_assist/`): Regulatory classification, acoustic curfew checks, checklists, and municipal draft letters grounded in ChromaDB semantic RAG.
+3. **`impact_flow`** (`backend/app/agents/impact_flow/`): Social impact campaign queries, contribution ledger inspection, and Model 1 (`70/15/15`) / Model 3 (`100%` donation) allocation reporting.
+4. **`local_operator`** (`backend/app/agents/local_operator/`): Authorized local workspace inspection (`~/STAGE_Workspace`) and booking-to-productivity sync previews via the UCG gateway.
 
 ```mermaid
 flowchart TD
-    API["/api/ai/chat & /api/ai/stream"] --> Service["AgentService (agent_service.py)"]
-    Service -->|"ADK Runner + 20s Timeout"| Orch["stage_orchestrator (LlmAgent)"]
+    API["/api/ai/chat & /api/ai/stream"] --> Service["AgentService (ADK Runner + 20s Timeout + Offline Fallback)"]
+    Service --> Orch["stage_orchestrator (Intent-Based Selective Delegation)"]
 
-    Orch -->|"Venue Discovery & Scoring"| SM["stage_match"]
-    Orch -->|"Compliance & Municipal Drafts"| CA["civic_assist"]
-    Orch -->|"Campaigns & 70/15/15 Splits"| IF["impact_flow"]
-    Orch -->|"Authorized Local Files"| LO["local_operator"]
+    Orch -->|"If venue discovery / matching"| SM["stage_match"]
+    Orch -->|"If compliance / municipal rules"| CA["civic_assist"]
+    Orch -->|"If causes / allocations / ledger"| IF["impact_flow"]
+    Orch -->|"If local workspace / device sync"| LO["local_operator"]
 
-    SM -->|"McpToolset (stdio)"| MCP["stage-venue-server"]
-    SM -->|"Direct Tool Fallback"| DB[("SQLite / Redis")]
-    CA -->|"Semantic Search"| RAG["CivicAssist RAG (ChromaDB)"]
-    IF -->|"Decimal Ledger Queries"| DB
-    LO -->|"Path Containment + Approval"| UCG["UCG Gateway (~/STAGE_Workspace)"]
+    SM -->|"McpToolset (stdio)"| MCP["MCP Venue Server (search_stages, get_stage_details)"]
+    SM -->|"Direct Tool Fallback"| VenueDB[("SQLite / Redis Venue Cache")]
+    CA -->|"Cosine Similarity (>= 0.30)"| RAG["ChromaDB RAG (civic_guidelines_semantic)"]
+    IF -->|"Decimal Ledger Queries"| FinDB[("SQLite (causes, contributions, settlement_ledger)")]
+    LO -->|"UCG Tools"| UCG["UCG Gateway + Local Daemon (~/STAGE_Workspace)"]
 ```
 
 ---
