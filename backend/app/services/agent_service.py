@@ -40,6 +40,11 @@ from app.agents.impact_flow.tools import (
     calculate_contribution_allocation,
     generate_impact_report,
 )
+from app.ucg.compact_tools import (
+    local_status,
+    local_search,
+    local_read,
+)
 
 MAX_LIVE_ATTEMPTS = 3
 INITIAL_RETRY_DELAY = 1.0  # seconds
@@ -132,7 +137,7 @@ def extract_transfer_agent_name(call_or_args: Any) -> Optional[str]:
 
 def is_temporary_rate_limit(exc: Exception) -> Tuple[bool, Optional[float]]:
     """Determine if an error represents temporary rate-limit throttling (HTTP 429).
-    
+
     Returns:
         (is_temporary: bool, suggested_delay_seconds: Optional[float])
     """
@@ -1239,6 +1244,7 @@ class StageAgentService:
         is_stage_match = is_compound or any(k in msg_lower for k in ["find", "stage", "venue", "spaces", "perform", "acoustic"])
         is_civic_assist = is_compound or any(k in msg_lower for k in ["permission", "permit", "park", "amphitheatre", "checklist", "letter", "curfew", "noise"])
         is_impact_flow = any(k in msg_lower for k in ["contribution", "campaign", "impact", "ledger", "allocate", "allocation", "pledge", "fundraising", "education"])
+        is_local_operator = any(k in msg_lower for k in ["local", "device", "workspace", "rider", "setlist", "local file", "stage_workspace", "my file"])
 
         t_intent_end = time.perf_counter()
         intent_ms = (t_intent_end - t_intent_start) * 1000.0
@@ -1641,6 +1647,106 @@ class StageAgentService:
             impact_text += "*Simulated transparency ledger: All financial allocations are deterministic calculations for platform demonstration.*"
             response_sections.append(impact_text)
 
+        # Route D: LocalOperator Specialist (UCG)
+        if is_local_operator:
+            selected_agents.append("local_operator")
+            events_captured.append(
+                AgentExecutionEvent(
+                    agent_name="stage_orchestrator",
+                    event_type="specialist_handoff",
+                    message="Delegating to LocalOperator for connected device inspection and sandboxed workspace document access.",
+                    timestamp=time.time(),
+                )
+            )
+
+            # Check local status
+            status_res = await local_status(user_id=user_id)
+            events_captured.append(
+                AgentExecutionEvent(
+                    agent_name="local_operator",
+                    event_type="tool_call",
+                    tool_name="inspect_local_device",
+                    tool_input={"user_id": user_id},
+                    timestamp=time.time(),
+                )
+            )
+            events_captured.append(
+                AgentExecutionEvent(
+                    agent_name="local_operator",
+                    event_type="tool_result",
+                    tool_name="inspect_local_device",
+                    tool_output=status_res.model_dump(),
+                    timestamp=time.time(),
+                )
+            )
+
+            local_body = "### Local Device & Workspace Inspection (via LocalOperator / UCG)\n\n"
+            if status_res.connected:
+                local_body += (
+                    f"- **Device Connected:** `{status_res.device_name}` ({status_res.platform})\n"
+                    f"- **Authorized Workspace:** `{status_res.authorized_directory}` (Strict Read-Only)\n"
+                    f"- **UCG Round-Trip Latency:** {status_res.latency_ms} ms\n\n"
+                )
+
+                if any(w in msg_lower for w in ["search", "find", "files", "rider", "setlist", "notes"]):
+                    search_kw = "rider" if "rider" in msg_lower else ("setlist" if "setlist" in msg_lower else ("notes" if "notes" in msg_lower else ""))
+                    search_res = await local_search(query=search_kw, user_id=user_id, limit=5)
+                    events_captured.append(
+                        AgentExecutionEvent(
+                            agent_name="local_operator",
+                            event_type="tool_call",
+                            tool_name="search_local_workspace",
+                            tool_input={"query": search_kw, "limit": 5},
+                            timestamp=time.time(),
+                        )
+                    )
+                    events_captured.append(
+                        AgentExecutionEvent(
+                            agent_name="local_operator",
+                            event_type="tool_result",
+                            tool_name="search_local_workspace",
+                            tool_output=search_res.model_dump(),
+                            timestamp=time.time(),
+                        )
+                    )
+
+                    if search_res.files:
+                        local_body += f"#### Discovered Workspace Documents ({len(search_res.files)} matches):\n"
+                        for f in search_res.files:
+                            local_body += f"- `{f.path}` ({f.size_bytes} bytes, modified: {f.modified_at})\n"
+
+                        if any(w in msg_lower for w in ["read", "content", "open", "show", "view"]):
+                            read_file = search_res.files[0]
+                            read_res = await local_read(path=read_file.path, offset=0, max_chars=1000, user_id=user_id)
+                            events_captured.append(
+                                AgentExecutionEvent(
+                                    agent_name="local_operator",
+                                    event_type="tool_call",
+                                    tool_name="read_local_file",
+                                    tool_input={"path": read_file.path, "max_chars": 1000},
+                                    timestamp=time.time(),
+                                )
+                            )
+                            events_captured.append(
+                                AgentExecutionEvent(
+                                    agent_name="local_operator",
+                                    event_type="tool_result",
+                                    tool_name="read_local_file",
+                                    tool_output={"path": read_res.path, "length": read_res.length, "has_more": read_res.has_more},
+                                    timestamp=time.time(),
+                                )
+                            )
+                            local_body += f"\n#### File Preview (`{read_res.path}`):\n```text\n{read_res.content}\n```\n"
+                    else:
+                        local_body += f"- No files matching query `'{search_kw}'` found in `{status_res.authorized_directory}`.\n"
+            else:
+                local_body += (
+                    "- **Status:** No local device is currently paired or connected to UCG Gateway.\n"
+                    "- *Tip:* Run `python backend/daemon/stage_daemon.py --pair <6-digit-code>` on your machine to link your local workspace.\n"
+                )
+
+            response_sections.append(local_body)
+
         # Default fallback if no specialist matched
         if not response_sections:
             selected_agents.append("stage_match")
@@ -1692,4 +1798,3 @@ class StageAgentService:
 
 # Global singleton service instance
 agent_service = StageAgentService()
-

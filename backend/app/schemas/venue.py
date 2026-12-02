@@ -34,6 +34,19 @@ class VenueCreate(BaseModel):
     class Config:
         populate_by_name = True
 
+class VenueAvailabilityUpdate(BaseModel):
+    availabilityStatus: Optional[str] = Field(None, alias="availabilityStatus")
+    availabilityNotice: Optional[str] = Field(None, alias="availabilityNotice")
+    blockedDates: Optional[List[str]] = Field(default_factory=list, alias="blockedDates")
+    availableDays: Optional[List[str]] = Field(default_factory=list, alias="availableDays")
+    reason: Optional[str] = None
+
+    class Config:
+        populate_by_name = True
+
+class VenueStatusActionRequest(BaseModel):
+    reason: Optional[str] = None
+
 class VenueResponse(BaseModel):
     id: str
     name: str
@@ -47,7 +60,11 @@ class VenueResponse(BaseModel):
     host: VenueHost
     imageUrl: str
     isDemonstration: bool = True
+    provider_id: Optional[str] = Field(None, alias="providerId")
+    isPublished: Optional[bool] = Field(True, alias="isPublished")
+    status: Optional[str] = "published"
+    statusReason: Optional[str] = Field(None, alias="statusReason")
+    updatedAt: Optional[str] = Field(None, alias="updatedAt")
 
     class Config:
         populate_by_name = True
-

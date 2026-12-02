@@ -151,13 +151,13 @@ def run_all_agent_tests():
     alloc = calculate_contribution_allocation(ticket_price=500.0, ticket_count=4)
     assert alloc["gross_total"] == 2000.0
     bd = alloc["allocation_breakdown"]
-    # Configured platform baseline rule (evt-01): 30% cause, 15% venue, 55% artist
-    assert bd["social_cause_pledge"]["amount"] == 600.0   # 30%
+    # Authoritative Model 1 baseline rule: 70% cause, 15% performer, 15% venue
+    assert bd["social_cause_pledge"]["amount"] == 1400.0  # 70%
     assert bd["venue_host_share"]["amount"] == 300.0      # 15%
-    assert bd["artist_share"]["amount"] == 1100.0         # 55%
+    assert bd["artist_share"]["amount"] == 300.0          # 15%
     assert alloc["reconciled_sum"] == 2000.0
     assert alloc["is_simulated"] is True
-    print(f"✓ Test 6 Passed: Gross ₹2000.00 deterministically allocated via data rule: Artist=₹{bd['artist_share']['amount']} (55%), Venue=₹{bd['venue_host_share']['amount']} (15%), Cause=₹{bd['social_cause_pledge']['amount']} (30%). Reconciled: ₹{alloc['reconciled_sum']}.")
+    print(f"✓ Test 6 Passed: Gross ₹2000.00 deterministically allocated via Model 1 default: Artist=₹{bd['artist_share']['amount']} (15%), Venue=₹{bd['venue_host_share']['amount']} (15%), Cause=₹{bd['social_cause_pledge']['amount']} (70%). Reconciled: ₹{alloc['reconciled_sum']}.")
 
     # -------------------------------------------------------------
     # Test 7: Campaign Ledger Retrieval & Impact Report
@@ -279,4 +279,3 @@ def run_all_agent_tests():
 
 if __name__ == "__main__":
     run_all_agent_tests()
-

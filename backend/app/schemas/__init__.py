@@ -4,7 +4,14 @@ from app.schemas.request import (
     PerformanceRequestStatusUpdate,
     PerformanceRequestResponse,
 )
-from app.schemas.event import EventResponse
+from app.schemas.event import (
+    EventResponse,
+    CANONICAL_EVENT_MATRIX,
+    VALID_EVENT_MODELS,
+    VALID_TICKETING_TYPES,
+    validate_event_discriminators,
+    assert_valid_event_discriminators,
+)
 from app.schemas.booking import BookingCreate, BookingResponse
 from app.schemas.cause import CauseCreate, CauseResponse
 from app.schemas.contribution import ContributionResponse
@@ -19,6 +26,11 @@ __all__ = [
     "PerformanceRequestStatusUpdate",
     "PerformanceRequestResponse",
     "EventResponse",
+    "CANONICAL_EVENT_MATRIX",
+    "VALID_EVENT_MODELS",
+    "VALID_TICKETING_TYPES",
+    "validate_event_discriminators",
+    "assert_valid_event_discriminators",
     "BookingCreate",
     "BookingResponse",
     "CauseCreate",
@@ -30,4 +42,3 @@ __all__ = [
     "AiCommandRequest",
     "AiCommandResponse",
 ]
-

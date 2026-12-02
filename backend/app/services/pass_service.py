@@ -4,10 +4,11 @@ import hashlib
 import secrets
 import time
 from datetime import datetime, timezone
-from typing import Optional, Dict, Any, Tuple
+from typing import Optional, Dict, Any, Tuple, List
 from app.database import get_db
 from app.config import settings
 from app.services.outbox import record_outbox_event
+from app.services.event_metadata import sanitize_event_description
 
 # High-entropy signing secret for tamper-proof pass verification
 SIGNING_SECRET = getattr(settings, "secret_key", "stage-secure-sign-key-2026-kolkata").encode("utf-8")
@@ -26,26 +27,22 @@ def verify_token_signature(token: str, booking_code: str, event_id: str, signatu
     expected = sign_token(token, booking_code, event_id)
     return hmac.compare_digest(expected, signature)
 
-def issue_digital_pass(
+def issue_digital_passes_for_booking(
     booking_id: str,
     event_id: str,
     user_id: Optional[str],
     booking_code: str,
+    ticket_count: int = 1,
+    attendee_name: Optional[str] = None,
+    attendee_email: Optional[str] = None,
+    attendees: Optional[List[Any]] = None,
     conn: Optional[Any] = None,
-) -> Dict[str, Any]:
-    """Issue a unique, cryptographically signed digital pass for a confirmed booking."""
-    token = generate_verification_token()
-    sig = sign_token(token, booking_code, event_id)
-    pass_id = f"pass-{secrets.token_hex(8)}"
+) -> List[Dict[str, Any]]:
+    """Issue N unique, cryptographically signed digital passes (1 per attendee/ticket) for a booking."""
+    count = max(1, int(ticket_count or 1))
 
     def _execute(c):
         cursor = c.cursor()
-        # Check if pass already exists for this booking
-        cursor.execute("SELECT * FROM digital_passes WHERE booking_id = ?;", (booking_id,))
-        existing = cursor.fetchone()
-        if existing:
-            return dict(existing)
-
         # Ensure user_id exists in users table to preserve foreign key constraint
         valid_user_id = None
         if user_id:
@@ -53,48 +50,121 @@ def issue_digital_pass(
             if cursor.fetchone():
                 valid_user_id = user_id
 
-        cursor.execute("""
-        INSERT INTO digital_passes (
-            id, booking_id, event_id, user_id, booking_code,
-            verification_token, token_signature, status, issued_at
-        ) VALUES (?, ?, ?, ?, ?, ?, ?, 'valid', CURRENT_TIMESTAMP);
-        """, (
-            pass_id, booking_id, event_id, valid_user_id, booking_code, token, sig
-        ))
+        issued_rows: List[Dict[str, Any]] = []
+        for idx in range(1, count + 1):
+            cursor.execute(
+                "SELECT * FROM digital_passes WHERE booking_id = ? AND pass_index = ?;",
+                (booking_id, idx),
+            )
+            existing = cursor.fetchone()
+            if existing:
+                issued_rows.append(dict(existing))
+                continue
 
-        cursor.execute("SELECT * FROM digital_passes WHERE id = ?;", (pass_id,))
-        row = cursor.fetchone()
-        return dict(row)
+            att_name = attendee_name
+            att_age = None
+            if attendees and idx - 1 < len(attendees):
+                att_obj = attendees[idx - 1]
+                if isinstance(att_obj, dict):
+                    att_name = att_obj.get("fullName") or att_obj.get("full_name") or att_name
+                    att_age = att_obj.get("age")
+                else:
+                    att_name = getattr(att_obj, "fullName", None) or getattr(att_obj, "full_name", None) or att_name
+                    att_age = getattr(att_obj, "age", None)
+            elif count > 1 and att_name:
+                att_name = f"{att_name} (Guest {idx})"
+
+            token = generate_verification_token()
+            sig = sign_token(token, booking_code, event_id)
+            pass_id = f"pass-{secrets.token_hex(8)}"
+
+            cursor.execute(
+                """
+                INSERT INTO digital_passes (
+                    id, booking_id, event_id, user_id, booking_code,
+                    pass_index, attendee_name, attendee_email, attendee_age,
+                    verification_token, token_signature, status, issued_at
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'valid', CURRENT_TIMESTAMP);
+                """,
+                (
+                    pass_id,
+                    booking_id,
+                    event_id,
+                    valid_user_id,
+                    booking_code,
+                    idx,
+                    att_name,
+                    attendee_email,
+                    att_age,
+                    token,
+                    sig,
+                ),
+            )
+            cursor.execute("SELECT * FROM digital_passes WHERE id = ?;", (pass_id,))
+            row = cursor.fetchone()
+            issued_rows.append(dict(row))
+
+        return issued_rows
 
     if conn is not None:
         return _execute(conn)
     with get_db() as c:
         return _execute(c)
 
-def get_pass_by_booking_id(booking_id: str) -> Optional[Dict[str, Any]]:
-    """Retrieve pass details for a given booking ID, automatically provisioning one if missing."""
+
+def issue_digital_pass(
+    booking_id: str,
+    event_id: str,
+    user_id: Optional[str],
+    booking_code: str,
+    conn: Optional[Any] = None,
+) -> Dict[str, Any]:
+    """Issue a single digital pass (backwards-compatible wrapper)."""
+    passes = issue_digital_passes_for_booking(
+        booking_id=booking_id,
+        event_id=event_id,
+        user_id=user_id,
+        booking_code=booking_code,
+        ticket_count=1,
+        conn=conn,
+    )
+    return passes[0]
+
+
+def get_passes_by_booking_id(booking_id: str) -> List[Dict[str, Any]]:
+    """Retrieve all digital passes for a given booking ID, backfilling if missing."""
     with get_db() as conn:
         cursor = conn.cursor()
-        cursor.execute("SELECT * FROM digital_passes WHERE booking_id = ?;", (booking_id,))
-        row = cursor.fetchone()
-        if row:
-            return dict(row)
+        cursor.execute(
+            "SELECT * FROM digital_passes WHERE booking_id = ? ORDER BY pass_index ASC;",
+            (booking_id,),
+        )
+        rows = cursor.fetchall()
+        if rows:
+            return [dict(r) for r in rows]
 
-        # Backfill pass if booking exists
         cursor.execute("SELECT * FROM bookings WHERE id = ?;", (booking_id,))
         b = cursor.fetchone()
         if b:
-            # Look up user if attendee_email matches a user
             cursor.execute("SELECT id FROM users WHERE LOWER(email) = LOWER(?);", (b["attendee_email"],))
             u = cursor.fetchone()
             u_id = u["id"] if u else None
-            return issue_digital_pass(
+            return issue_digital_passes_for_booking(
                 booking_id=b["id"],
                 event_id=b["event_id"],
                 user_id=u_id,
                 booking_code=b["booking_code"],
+                ticket_count=b["ticket_count"] or 1,
+                attendee_name=b["attendee_name"],
+                attendee_email=b["attendee_email"],
             )
-        return None
+        return []
+
+
+def get_pass_by_booking_id(booking_id: str) -> Optional[Dict[str, Any]]:
+    """Retrieve the primary pass details for a given booking ID."""
+    passes = get_passes_by_booking_id(booking_id)
+    return passes[0] if passes else None
 
 def verify_pass_details(token: str) -> Tuple[bool, str, Optional[Dict[str, Any]]]:
     """Public verification lookup: validates token authenticity and returns sanitized pass info."""
@@ -102,6 +172,8 @@ def verify_pass_details(token: str) -> Tuple[bool, str, Optional[Dict[str, Any]]
         cursor = conn.cursor()
         cursor.execute("""
         SELECT p.id as pass_id, p.booking_id, p.event_id, p.booking_code,
+               p.pass_index, COALESCE(p.attendee_name, b.attendee_name) as pass_attendee_name,
+               p.attendee_age,
                p.verification_token, p.token_signature, p.status, p.issued_at,
                p.used_at, p.used_by_scanner,
                b.ticket_count, b.attendee_name, b.venue_name, b.city,
@@ -135,14 +207,18 @@ def verify_pass_details(token: str) -> Tuple[bool, str, Optional[Dict[str, Any]]
             "status": effective_status,
             "eventTitle": row["event_title"],
             "artForm": row["art_form"],
+            "eventDescription": sanitize_event_description(row["event_description"]),
             "date": row["event_date"],
             "time": row["event_time"],
             "venueName": row["venue_name"],
             "city": row["city"],
             "bookingCode": masked_code,
             "fullBookingCode": row["booking_code"],
-            "ticketCount": row["ticket_count"],
-            "attendeeName": row["attendee_name"],
+            "ticketCount": 1,
+            "bookingTicketCount": row["ticket_count"],
+            "passIndex": row["pass_index"],
+            "attendeeName": row["pass_attendee_name"],
+            "attendeeAge": row["attendee_age"],
             "issuedAt": row["issued_at"],
             "usedAt": row["used_at"],
             "accessInstructions": "Please present this digital pass or physical QR code at the venue gate for check-in. Valid for single entry.",
@@ -274,4 +350,3 @@ def backfill_passes_for_existing_bookings() -> int:
             created_count += 1
 
     return created_count
-

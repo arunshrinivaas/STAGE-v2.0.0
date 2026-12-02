@@ -104,7 +104,7 @@ export function CausesSection({ causes, onSelectCause }: CausesSectionProps) {
                       <div className="flex justify-between items-baseline text-xs">
                         <span className="font-semibold text-sm text-[#191817]">
                           {cause.currency}
-                          {cause.currentAmount.toLocaleString()}
+                          {cause.currentAmount.toLocaleString("en-IN")}
                         </span>
                         <span className="text-[#8E897F]">
                           of {cause.currency}

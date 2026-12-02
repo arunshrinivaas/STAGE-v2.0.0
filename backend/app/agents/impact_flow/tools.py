@@ -3,10 +3,16 @@ Retrieves SQLite campaign details and contribution ledgers, and performs determi
 All financial calculations are executed by deterministic Python functions.
 """
 from typing import Dict, Any, List, Optional
-from decimal import Decimal, ROUND_HALF_UP
+from decimal import Decimal
 from app.database import get_db
-
-CENT = Decimal("0.01")
+from app.services.event_metadata import extract_and_sanitize_event_metadata
+from app.services.financial_settlement import (
+    DEFAULT_CAUSE_PCT,
+    DEFAULT_PERFORMER_PCT,
+    DEFAULT_VENUE_PCT,
+    DEFAULT_MODEL_1_ALLOCATION,
+    calculate_exact_allocation,
+)
 
 # Data-driven allocation rules retrieved from SQLite records (events, causes, and venues)
 
@@ -117,7 +123,7 @@ def resolve_allocation_rule(
     cause_id: Optional[str] = None,
     venue_id: Optional[str] = None,
 ) -> Dict[str, Any]:
-    """Retrieve the applicable allocation percentages from existing database records."""
+    """Retrieve the applicable allocation percentages from existing database records and authoritative defaults."""
     with get_db() as conn:
         cursor = conn.cursor()
 
@@ -126,89 +132,131 @@ def resolve_allocation_rule(
             cursor.execute("SELECT * FROM events WHERE id = ? OR LOWER(title) LIKE ?;", (event_id, f"%{event_id.lower()}%"))
             event_row = cursor.fetchone()
             if event_row:
-                cause_pct = float(event_row["cause_percentage"]) if event_row["cause_percentage"] is not None else 20.0
+                meta, _ = extract_and_sanitize_event_metadata(event_row["description"])
+                ev_keys = set(event_row.keys())
+                ev_model = (event_row["event_model"] if "event_model" in ev_keys and event_row["event_model"] else meta.get("event_model"))
+
+                if ev_model == "model_2_open_talent":
+                    return {
+                        "event_model": "model_2_open_talent",
+                        "artist_percentage": 0.0,
+                        "venue_percentage": 0.0,
+                        "cause_percentage": 0.0,
+                        "campaign_id": event_row["cause_id"],
+                        "campaign_name": event_row["cause_name"] or "None (Free Open Talent)",
+                        "rule_source": f"Event '{event_row['title']}' (Model 2 Open Talent — Free RSVP, no paid-event split)",
+                    }
+                if ev_model == "model_3_cause_driven":
+                    return {
+                        "event_model": "model_3_cause_driven",
+                        "artist_percentage": 0.0,
+                        "venue_percentage": 0.0,
+                        "cause_percentage": 100.0,
+                        "campaign_id": event_row["cause_id"] or "cause-01",
+                        "campaign_name": event_row["cause_name"] or "Verified Cause Endowment",
+                        "rule_source": f"Event '{event_row['title']}' (Model 3 Voluntary Donations — 100% to cause endowment)",
+                    }
+
                 c_id = event_row["cause_id"] or "cause-01"
                 c_name = event_row["cause_name"] or "Community Arts Impact Fund"
-                v_id = event_row["venue_id"]
+                perf_meta = meta.get("performer_percentage")
+                venue_meta = meta.get("venue_percentage")
+                cause_val = event_row["cause_percentage"]
 
-                venue_pct = 15.0
-                if v_id:
-                    cursor.execute("SELECT host_policy FROM stage_venues WHERE id = ?;", (v_id,))
-                    v_row = cursor.fetchone()
-                    if v_row and v_row["host_policy"]:
-                        pol = v_row["host_policy"].lower()
-                        if "free venue hire" in pol:
-                            venue_pct = 0.0
-                        elif "85%" in pol:
-                            venue_pct = 15.0
-                        elif "80%" in pol:
-                            venue_pct = 10.0
-                        elif "75/25" in pol:
-                            venue_pct = 25.0
+                # If event has an explicit complete Model 1 split, use it deterministically
+                if cause_val is not None and perf_meta is not None and venue_meta is not None:
+                    cause_pct = float(cause_val)
+                    artist_pct = float(perf_meta)
+                    venue_pct = float(venue_meta)
+                    if round(cause_pct + artist_pct + venue_pct, 2) == 100.0:
+                        return {
+                            "event_model": ev_model or "model_1_commercial",
+                            "artist_percentage": artist_pct,
+                            "venue_percentage": venue_pct,
+                            "cause_percentage": cause_pct,
+                            "campaign_id": c_id,
+                            "campaign_name": c_name,
+                            "rule_source": f"Event '{event_row['title']}' configured Model 1 split ({cause_pct}% cause / {artist_pct}% performer / {venue_pct}% venue)",
+                        }
 
-                artist_pct = max(0.0, round(100.0 - (cause_pct + venue_pct), 2))
-                return {
-                    "artist_percentage": artist_pct,
-                    "venue_percentage": venue_pct,
-                    "cause_percentage": cause_pct,
-                    "campaign_id": c_id,
-                    "campaign_name": c_name,
-                    "rule_source": f"Event '{event_row['title']}' configured pledge ({cause_pct}%) & Venue host policy ({venue_pct}%)",
-                }
+                # Legacy seeded record without metadata split: preserve stored cause_percentage + host policy if explicitly queried
+                if cause_val is not None and float(cause_val) > 0:
+                    cause_pct = float(cause_val)
+                    v_id = event_row["venue_id"]
+                    venue_pct = DEFAULT_VENUE_PCT
+                    if v_id:
+                        cursor.execute("SELECT host_policy FROM stage_venues WHERE id = ?;", (v_id,))
+                        v_row = cursor.fetchone()
+                        if v_row and v_row["host_policy"]:
+                            pol = v_row["host_policy"].lower()
+                            if "free venue hire" in pol:
+                                venue_pct = 0.0
+                            elif "85%" in pol:
+                                venue_pct = 15.0
+                            elif "80%" in pol:
+                                venue_pct = 10.0
+                            elif "75/25" in pol:
+                                venue_pct = 25.0
+                    artist_pct = max(0.0, round(100.0 - (cause_pct + venue_pct), 2))
+                    if round(cause_pct + artist_pct + venue_pct, 2) == 100.0:
+                        return {
+                            "event_model": ev_model or "model_1_commercial",
+                            "artist_percentage": artist_pct,
+                            "venue_percentage": venue_pct,
+                            "cause_percentage": cause_pct,
+                            "campaign_id": c_id,
+                            "campaign_name": c_name,
+                            "rule_source": f"Legacy event '{event_row['title']}' stored pledge ({cause_pct}%) & venue policy ({venue_pct}%)",
+                        }
 
-        # Case 2: Specific cause requested
+        # Case 2: Specific cause requested -> check linked complete Model 1 event, else authoritative 70/15/15 default
         if cause_id:
-            cursor.execute("SELECT * FROM events WHERE cause_id = ? ORDER BY id ASC LIMIT 1;", (cause_id,))
+            cursor.execute("SELECT * FROM events WHERE cause_id = ? AND event_model = 'model_1_commercial' ORDER BY created_at DESC LIMIT 1;", (cause_id,))
             event_row = cursor.fetchone()
             if event_row:
-                cause_pct = float(event_row["cause_percentage"])
-                c_name = event_row["cause_name"]
-                venue_pct = 15.0
-                artist_pct = max(0.0, round(100.0 - (cause_pct + venue_pct), 2))
-                return {
-                    "artist_percentage": artist_pct,
-                    "venue_percentage": venue_pct,
-                    "cause_percentage": cause_pct,
-                    "campaign_id": cause_id,
-                    "campaign_name": c_name,
-                    "rule_source": f"Configured campaign rule from linked event '{event_row['title']}' ({cause_pct}%)",
-                }
+                meta, _ = extract_and_sanitize_event_metadata(event_row["description"])
+                perf_meta = meta.get("performer_percentage")
+                venue_meta = meta.get("venue_percentage")
+                cause_val = event_row["cause_percentage"]
+                if cause_val is not None and perf_meta is not None and venue_meta is not None:
+                    cause_pct = float(cause_val)
+                    artist_pct = float(perf_meta)
+                    venue_pct = float(venue_meta)
+                    if round(cause_pct + artist_pct + venue_pct, 2) == 100.0:
+                        return {
+                            "event_model": "model_1_commercial",
+                            "artist_percentage": artist_pct,
+                            "venue_percentage": venue_pct,
+                            "cause_percentage": cause_pct,
+                            "campaign_id": cause_id,
+                            "campaign_name": event_row["cause_name"],
+                            "rule_source": f"Configured campaign Model 1 rule from '{event_row['title']}' ({cause_pct}% cause / {artist_pct}% performer / {venue_pct}% venue)",
+                        }
 
             cursor.execute("SELECT title FROM causes WHERE id = ?;", (cause_id,))
             cause_row = cursor.fetchone()
             c_name = cause_row["title"] if cause_row else "Grassroots Arts Fund"
             return {
-                "artist_percentage": 65.0,
-                "venue_percentage": 15.0,
-                "cause_percentage": 20.0,
+                "event_model": "model_1_commercial",
+                "artist_percentage": DEFAULT_PERFORMER_PCT,
+                "venue_percentage": DEFAULT_VENUE_PCT,
+                "cause_percentage": DEFAULT_CAUSE_PCT,
                 "campaign_id": cause_id,
                 "campaign_name": c_name,
-                "rule_source": f"Baseline platform rule for campaign '{c_name}' (20% cause / 15% venue / 65% artist)",
+                "rule_source": f"Authoritative Model 1 default for '{c_name}' (70% cause / 15% performer / 15% venue provider)",
             }
 
-        # Case 3: Baseline database event rule (evt-01)
-        cursor.execute("SELECT * FROM events WHERE id = 'evt-01';")
-        default_evt = cursor.fetchone()
-        if default_evt:
-            cause_pct = float(default_evt["cause_percentage"])  # 30%
-            venue_pct = 15.0
-            artist_pct = max(0.0, round(100.0 - (cause_pct + venue_pct), 2))  # 55%
-            return {
-                "artist_percentage": artist_pct,
-                "venue_percentage": venue_pct,
-                "cause_percentage": cause_pct,
-                "campaign_id": default_evt["cause_id"],
-                "campaign_name": default_evt["cause_name"],
-                "rule_source": f"Platform baseline rule from event '{default_evt['title']}' ({cause_pct}% pledge)",
-            }
-
+        # Case 3: Authoritative Model 1 Platform Default (70% Cause / 15% Performer / 15% Venue Provider)
+        cursor.execute("SELECT id, title FROM causes WHERE id = 'cause-01';")
+        c_row = cursor.fetchone()
         return {
-            "artist_percentage": 60.0,
-            "venue_percentage": 20.0,
-            "cause_percentage": 20.0,
-            "campaign_id": "cause-01",
-            "campaign_name": "Instruments for Riverbank Classrooms",
-            "rule_source": "Default verified platform allocation rule",
+            "event_model": "model_1_commercial",
+            "artist_percentage": DEFAULT_PERFORMER_PCT,
+            "venue_percentage": DEFAULT_VENUE_PCT,
+            "cause_percentage": DEFAULT_CAUSE_PCT,
+            "campaign_id": c_row["id"] if c_row else "cause-01",
+            "campaign_name": c_row["title"] if c_row else "Instruments for Riverbank Classrooms",
+            "rule_source": "Authoritative Model 1 default (70% cause / 15% performer / 15% venue provider of net distributable revenue)",
         }
 
 def calculate_contribution_allocation(
@@ -217,78 +265,94 @@ def calculate_contribution_allocation(
     event_id: Optional[str] = None,
     cause_id: Optional[str] = None,
     venue_id: Optional[str] = None,
+    refunds_and_deductions: float = 0.0,
 ) -> Dict[str, Any]:
-    """Deterministically calculate revenue splits and social cause allocation from existing data rules.
-
-    Args:
-        ticket_price: Price per individual event pass (in platform currency).
-        ticket_count: Number of passes purchased.
-        event_id: Optional event ID (e.g. 'evt-01') to look up specific event pledge rules.
-        cause_id: Optional destination campaign ID (e.g. 'cause-01').
-        venue_id: Optional venue ID to look up host split policies.
-
-    Returns:
-        Structured deterministic financial breakdown reconciling exactly with the gross amount.
-    """
+    """Deterministically calculate revenue splits and social cause allocation on net distributable revenue."""
     if ticket_price < 0 or ticket_count <= 0:
         return {"error": "Invalid ticket pricing or count", "gross_total": 0.0}
+    if refunds_and_deductions < 0:
+        return {"error": "Refunds and deductions cannot be negative", "gross_total": 0.0}
 
-    # Strict decimal arithmetic to guarantee cent-level reconciliation
-    gross_d = (Decimal(str(ticket_price)) * Decimal(str(ticket_count))).quantize(CENT, rounding=ROUND_HALF_UP)
+    gross_d = Decimal(str(ticket_price)) * Decimal(str(ticket_count))
+    deductions_d = Decimal(str(refunds_and_deductions))
+    if deductions_d > gross_d:
+        return {"error": "Refunds and deductions cannot exceed gross proceeds", "gross_total": float(gross_d)}
+
     rule = resolve_allocation_rule(event_id=event_id, cause_id=cause_id, venue_id=venue_id)
+    if rule.get("event_model") == "model_2_open_talent":
+        return {
+            "is_simulated": True,
+            "event_model": "model_2_open_talent",
+            "pricing_parameters": {
+                "ticket_price": 0.0,
+                "ticket_count": ticket_count,
+                "currency": "₹",
+            },
+            "gross_total": 0.0,
+            "refunds_and_deductions": 0.0,
+            "net_distributable_revenue": 0.0,
+            "reconciled_sum": 0.0,
+            "allocation_breakdown": None,
+            "rule_source": rule["rule_source"],
+            "formula_notice": "Model 2 Open Talent events use free admission / RSVP. No paid-event settlement split applies.",
+        }
 
     cause_pct = float(rule["cause_percentage"])
     venue_pct = float(rule["venue_percentage"])
     artist_pct = float(rule["artist_percentage"])
-    cause_pct_d = Decimal(str(cause_pct))
-    venue_pct_d = Decimal(str(venue_pct))
-    artist_pct_d = Decimal(str(artist_pct))
 
-    cause_pledge_d = ((gross_d * cause_pct_d) / Decimal("100.00")).quantize(CENT, rounding=ROUND_HALF_UP)
-    venue_share_d = ((gross_d * venue_pct_d) / Decimal("100.00")).quantize(CENT, rounding=ROUND_HALF_UP)
-    # Reconcile exact remainder to artist so allocated amounts always equal gross exactly
-    artist_share_d = gross_d - (cause_pledge_d + venue_share_d)
+    alloc = calculate_exact_allocation(
+        gross_amount=gross_d,
+        split_rule={
+            "version": DEFAULT_MODEL_1_ALLOCATION["version"],
+            "cause_pct": Decimal(str(cause_pct)),
+            "performer_pct": Decimal(str(artist_pct)),
+            "venue_pct": Decimal(str(venue_pct)),
+            "platform_pct": Decimal("0.00"),
+        },
+        refunds_and_deductions=deductions_d,
+    )
 
-    # Sanity reconciliation verification
-    reconciled_sum_d = artist_share_d + venue_share_d + cause_pledge_d
-    assert reconciled_sum_d == gross_d, f"Decimal reconciliation error: {reconciled_sum_d} != {gross_d}"
-
-    gross_total = float(gross_d)
-    reconciled_sum = float(reconciled_sum_d)
-    artist_share = float(artist_share_d)
-    venue_share = float(venue_share_d)
-    cause_pledge = float(cause_pledge_d)
+    gross_total = float(Decimal(alloc["gross_amount"]))
+    net_distributable = float(Decimal(alloc["net_distributable_amount"]))
+    artist_share = float(Decimal(alloc["performer_share"]))
+    venue_share = float(Decimal(alloc["venue_share"]))
+    cause_pledge = float(Decimal(alloc["cause_share"]))
 
     return {
         "is_simulated": True,
+        "event_model": rule.get("event_model", "model_1_commercial"),
+        "revenue_base": "net_distributable_revenue",
         "pricing_parameters": {
             "ticket_price": ticket_price,
             "ticket_count": ticket_count,
             "currency": "₹",
         },
         "gross_total": gross_total,
-        "reconciled_sum": reconciled_sum,
+        "refunds_and_deductions": float(Decimal(alloc["refunds_and_deductions"])),
+        "net_distributable_revenue": net_distributable,
+        "reconciled_sum": net_distributable,
         "allocation_breakdown": {
             "artist_share": {
                 "amount": artist_share,
                 "percentage": f"{artist_pct:.1f}%",
-                "description": "Direct compensation to performing ensemble",
+                "description": "Performer compensation from net distributable revenue",
             },
             "venue_host_share": {
                 "amount": venue_share,
                 "percentage": f"{venue_pct:.1f}%",
-                "description": "Production space host acoustic maintenance & operational split",
+                "description": "Venue provider share from net distributable revenue",
             },
             "social_cause_pledge": {
                 "amount": cause_pledge,
                 "percentage": f"{cause_pct:.1f}%",
                 "campaign_id": rule["campaign_id"],
                 "campaign_name": rule["campaign_name"],
-                "description": "Direct contribution pledged to verified grassroots cause",
+                "description": "Direct public-benefit allocation to verified cause campaign",
             },
         },
         "rule_source": rule["rule_source"],
-        "formula_notice": f"Calculated deterministically using: {rule['rule_source']}. 100% reconciled to gross total.",
+        "formula_notice": f"Calculated deterministically using: {rule['rule_source']}. Reconciled to net distributable revenue.",
     }
 
 def generate_impact_report(cause_id: str) -> Dict[str, Any]:

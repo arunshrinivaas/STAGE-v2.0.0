@@ -71,7 +71,7 @@ export function UnifiedAiAssistant() {
     ],
     organiser: [
       "Summarize active impact campaigns and transparent ledger allocations.",
-      "Verify the 70% artist / 20% venue / 10% cause revenue breakdown.",
+      "Verify the 70% cause / 15% performer / 15% venue Model 1 revenue breakdown.",
       "Prepare the municipal compliance checklist for a charity amphitheater showcase.",
       "Draft an impact campaign update for Delta Melody Foundation.",
     ],
@@ -477,4 +477,3 @@ export function UnifiedAiAssistant() {
     </>
   );
 }
-

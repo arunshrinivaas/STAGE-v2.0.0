@@ -2,338 +2,200 @@
 
 **Where talent meets purpose.**
 
-STAGE is an agentic AI platform that unites performance artists, stage providers, audiences, and grassroots civic causes into a transparent, purpose-driven live cultural ecosystem. Powered by the **Google Agent Development Kit (ADK)**, **Gemini models**, **Model Context Protocol (MCP)**, **Redis caching**, **ChromaDB vector RAG**, and **Apache Kafka event streaming**, STAGE coordinates hyper-local venue matching, municipal acoustic compliance checking, and ticket-backed civic impact contributions.
+STAGE is a full-stack, event-driven cultural platform that connects **performers**, **venue providers**, **audiences**, **social-impact organisers**, and **platform administrators** to coordinate live performances, transparent ticket-backed cause funding, open talent showcases, and municipal compliance workflows.
+
+> **Release Status:** Verified Release Candidate through **Phase 5.9** (isolated QA acceptance, Kafka consumer isolation, deterministic `70/15/15` settlements, and legacy Model 1 allocation UI). Ticket payments and refunds are **simulated**; PostgreSQL and GCP Cloud Run infrastructure are **planned** (see [Deployment Blueprint](docs/deployment/README.md)).
 
 ---
 
 ## Table of Contents
 
-1. [Platform Overview & Roles](#platform-overview--roles)
-2. [Technology Stack](#technology-stack)
-3. [System Architecture](#system-architecture)
-4. [Autonomous Multi-Agent System (Google ADK)](#autonomous-multi-agent-system-google-adk)
-5. [Core Subsystems](#core-subsystems)
-   - [Model Context Protocol (MCP) Venue Server](#1-model-context-protocol-mcp-venue-server)
-   - [Semantic RAG Engine (ChromaDB)](#2-semantic-rag-engine-chromadb)
-   - [High-Performance Venue Cache (Redis)](#3-high-performance-venue-cache-redis)
-   - [Transactional Event Outbox & Kafka Bus](#4-transactional-event-outbox--kafka-bus)
-6. [Authentication & Role-Based Workspaces](#authentication--role-based-workspaces)
-7. [Demo Personas & Access Instructions](#demo-personas--access-instructions)
-8. [Local Installation & Startup Commands](#local-installation--startup-commands)
-9. [Verification & Test Suites](#verification--test-suites)
-10. [Security Boundaries & Limitations](#security-boundaries--limitations)
-11. [Simulated Payment & Contribution Disclaimer](#simulated-payment--contribution-disclaimer)
-12. [License](#license)
+1. [Problem Statement & Vision](#problem-statement--vision)
+2. [Platform Capabilities & User Roles](#platform-capabilities--user-roles)
+3. [Three Event Models](#three-event-models)
+4. [Technology Stack & Rationale](#technology-stack--rationale)
+5. [Architecture & Documentation Index](#architecture--documentation-index)
+6. [Multi-Agent System, RAG & MCP](#multi-agent-system-rag--mcp)
+7. [Event-Driven Architecture & Caching](#event-driven-architecture--caching)
+8. [Financial Allocation Rules & Simulated Payments](#financial-allocation-rules--simulated-payments)
+9. [Security & RBAC](#security--rbac)
+10. [Local Installation & Running Services](#local-installation--running-services)
+11. [Environment Variables](#environment-variables)
+12. [Testing Instructions](#testing-instructions)
+13. [Screenshots](#screenshots)
+14. [Roadmap & Known Limitations](#roadmap--known-limitations)
 
 ---
 
-## Platform Overview & Roles
+## Problem Statement & Vision
 
-STAGE coordinates four primary cultural stakeholders through dedicated authenticated workspaces:
+Independent artists struggle to discover acoustically suitable, fairly priced venues; venue hosts lack streamlined technical vetting and talent pipelines; community causes lack transparent, verifiable event fundraising; and organisers face fragmented municipal compliance rules.
 
-```
-                  ┌──────────────────────────────────────────────┐
-                  │                 STAGE Web App                │
-                  │             (Next.js 16 + React 19)          │
-                  └──────┬──────────────┬──────────────┬─────────┘
-                         │              │              │
-        ┌────────────────▼──┐    ┌──────▼──────┐   ┌───▼────────────────┐
-        │  Performer Space  │    │  Host Space │   │   Audience Portal  │
-        │   (Aarav Mehta)   │    │  (Priya S.) │   │     (Rhea Sen)     │
-        └───────────────────┘    └─────────────┘   └────────────────────┘
-                         │              │              │
-                         └──────┬───────┴──────────────┘
-                                │
-                  ┌─────────────▼────────────────┐
-                  │    Organiser & Cause Hub     │
-                  │   (Delta Melody Foundation)  │
-                  └──────────────────────────────┘
-```
-
-1. **Performer (`/dashboard/performer`)**:
-   - Discover suitable acoustic stages filtered by capacity, neighborhood, and sound policy.
-   - Submit formal performance pitches with technical riders, duration, and target dates.
-   - Edit pitch details with automatic review status reversion when material terms change.
-   - Withdraw or resubmit pitches with complete audit history tracking.
-
-2. **Stage Provider (`/dashboard/provider`)**:
-   - Register and curate unique performance spaces (heritage lofts, open-air amphitheatres).
-   - Review incoming pitches from artists with complete technical specifications.
-   - Approve, return for revisions (with host review notes), or decline pitches.
-
-3. **Audience (`/dashboard/audience`)**:
-   - Discover curated live performances across city cultural districts.
-   - Book tickets with instant seat allocation and verifiable digital passes (`STG-PASS-*`).
-   - Track micro-pledges redirected from ticket proceeds toward community causes.
-
-4. **Organiser (`/dashboard/organiser`)**:
-   - Launch and steward verified social impact campaigns.
-   - Monitor transparent contribution ledgers funded automatically by linked performances.
-   - Track impact metrics (instruments distributed, children tutored, community spaces preserved).
-
-5. **Platform Administrator (`/dashboard/command`)**:
-   - Inspect glass-box AI Command Centre execution, agent handoffs, tool parameters, and streaming reasoning.
-   - Exercise cross-role platform oversight and multi-persona simulation.
-
-6. **Demo Sandbox (`/dashboard/demo`)**:
-   - Quick-switch hub allowing live presenters to toggle between all 5 personas in a single click without signing out.
+STAGE unifies these workflows into a single platform where:
+- **Multi-agent AI** (Google ADK + Gemini) assists with venue matching, municipal compliance drafting, financial transparency, and authorized local workspace inspection.
+- **Immutable ledger accounting** enforces deterministic revenue splits (`70% Cause / 15% Performer / 15% Venue Provider`) on ticketed fundraising events.
+- **Transactional outbox streaming** (SQLite + Apache Kafka) keeps notifications and analytics decoupled, idempotent, and auditable.
 
 ---
 
-## Technology Stack
+## Platform Capabilities & User Roles
 
-| Layer | Technology | Version | Purpose |
+| Role | Workspace Route | Core Capabilities |
+| :--- | :--- | :--- |
+| **Audience** | `/dashboard/audience` | Discover events, book multi-attendee passes (`STG-PASS-*`), RSVP to free showcases, make voluntary Model 3 donations, manage reminders |
+| **Performer** | `/dashboard/performer` | Discover stages, submit/edit/withdraw venue pitches, browse and apply to Model 2 Open Talent opportunities |
+| **Venue Provider** | `/dashboard/provider` | Register and publish venues, review/approve/return artist pitches, publish and review Model 2 Open Talent showcases |
+| **Organiser** | `/dashboard/organiser` | Launch Model 1/2/3 events, steward causes, generate RAG-grounded Municipal Benefit Intimation drafts, inspect settlement ledgers |
+| **Admin** | `/dashboard/command` | Cross-role oversight, AI Command Centre trace inspection, final municipal document approval/rejection |
+| **Demo Sandbox** | `/dashboard/demo` | Quick persona switcher for local demonstration (disabled/scoped by auth configuration) |
+
+---
+
+## Three Event Models
+
+1. **Model 1 — Fundraising / Ticketed Performance (`model_1_commercial`):** Paid ticketed events linked to a verified cause with automatic `70% Cause / 15% Performer / 15% Venue Provider` net distributable revenue allocation, multi-attendee HMAC-signed digital passes, and full settlement reversal on cancellation.
+2. **Model 2 — Open Talent & Showcase (`model_2_open_talent`):** Venue-hosted open calls where performers submit applications (up to 10 per showcase), hosts shortlist/approve talent, and audiences RSVP for free passes.
+3. **Model 3 — Community Events & Voluntary Donations (`model_3_community`):** Free community gatherings with optional voluntary cause contributions where `100%` of donations go directly to the cause.
+
+---
+
+## Technology Stack & Rationale
+
+| Technology | What It Does | Where Used | Why Selected |
 | :--- | :--- | :--- | :--- |
-| **Frontend Framework** | Next.js (App Router) | `16.4.6` | Server & client React rendering, route handling |
-| **UI Library** | React | `19.3.0` | Declarative component architecture |
-| **Styling** | Tailwind CSS | `4.3.3` | Custom luxury editorial styling & design system |
-| **Icons** | Lucide React | `1.16.0` | Accessible vector iconography |
-| **Backend Framework** | FastAPI | `0.165.0` | Asynchronous high-performance REST API |
-| **ASGI Server** | Uvicorn | `0.54.0` | Asynchronous production web server |
-| **Agent Framework** | Google ADK | `2.15.0` | Hierarchical multi-agent orchestration |
-| **LLM Inference** | Google GenAI | `2.34.0` | Gemini 2.5 Flash / Pro reasoning engine |
-| **Tool Protocol** | Model Context Protocol | `1.2.0` | Stdio MCP client/server integration |
-| **Vector Database** | ChromaDB | `1.5.9` | Local persistent dense vector storage |
-| **Embedding Engine** | SentenceTransformers | `6.3.0` | CPU vector embeddings (`all-MiniLM-L6-v2`) |
-| **Cache Store** | Redis | `8.12.0` | Low-latency query caching with durable generations |
-| **Event Bus** | Apache Kafka (KRaft) | `4.4.0` | Distributed transactional event streaming |
-| **Kafka Client** | confluent-kafka | `2.8.2` | High-throughput C/Python Kafka driver |
-| **Primary Database** | SQLite (`sqlite3`) | Standard | Authoritative transactional relational storage |
-| **Password Hashing** | bcrypt | `5.0.0` | Cryptographic password hashing (work factor 12) |
-| **Schema Validation** | Pydantic v2 | `2.14.4` | Strict request/response validation |
+| **Next.js 16, React 19, TypeScript** | App Router UI, SSR/static routing, typed client state | `frontend/` | Fast developer iteration, typed API integration, clean role-based dashboard routing |
+| **FastAPI & Python 3.12** | Async REST API, Pydantic v2 validation, OpenAPI docs | `backend/app/` | High-throughput typed Python backend compatible with Google ADK, ChromaDB, and `Decimal` accounting |
+| **Google ADK & Gemini (`2.5-flash` / `2.5-pro`)** | Hierarchical multi-agent orchestration (`stage_orchestrator`) | `backend/app/agents/` | Native sub-agent delegation, bounded timeouts, and seamless fallback to offline deterministic tools |
+| **ChromaDB & `sentence-transformers` (`all-MiniLM-L6-v2`)** | Persistent local vector store & offline semantic embeddings | `backend/app/agents/civic_assist/rag.py` | Zero-network local RAG retrieval with cosine similarity thresholding (`0.30`) for municipal rules |
+| **Model Context Protocol (MCP)** | Stdio JSON-RPC tool server (`stage-venue-server`) | `backend/app/mcp_server/venue_server.py` | Standardized read-only tool interface (`search_stages`, `get_stage_details`) without duplicating queries |
+| **SQLite (Local) & PostgreSQL (Planned Target)** | Authoritative relational store (35 tables, WAL mode) | `backend/app/database.py`, `migrations/` | Zero-setup transactional ACID storage locally; planned migration to Cloud SQL PostgreSQL for multi-replica prod |
+| **Redis** | Venue search result caching with durable generation keys | `backend/app/services/venue_cache.py` | Sub-millisecond read-through caching with safe SQLite fallback on cache outage |
+| **Apache Kafka (KRaft) & `confluent-kafka`** | At-least-once domain event streaming (`stage.events`) | `backend/app/services/outbox*.py`, `kafka_consumers.py` | Decouples notifications and analytics via transactional outbox, idempotency, and DLQ tracking |
+| **Playwright** | End-to-end multi-role browser automation | `frontend/e2e/` | Verifies real UI + API + DB flows across all five user roles |
+| **Docker & GCP (Planned)** | Target containerization & Cloud Run / Cloud SQL / Memorystore | `docs/deployment/README.md` | Documented production blueprint (`asia-south1`); **not yet provisioned** |
 
 ---
 
-## System Architecture
+## Architecture & Documentation Index
 
-```mermaid
-graph TD
-    User([Browser Client]) <-->|HTTPS / REST| Next[Next.js 16 Web Application]
-    Next <-->|JSON API + Bearer Auth| Fast[FastAPI Backend Engine]
+Full technical specifications and **15 Mermaid architecture & lifecycle diagrams** live in `docs/`:
 
-    subgraph Relational & Event Layer
-        Fast <-->|SQLite Transaction| DB[(SQLite: stage.db)]
-        DB -->|Atomic Write| Outbox[event_outbox Table]
-        Outbox -->|Background Relay| Pub[Outbox Publisher]
-        Pub -->|Produce| Kafka[(Kafka: stage.events)]
-        Kafka -->|Group: stage-notifications| ConsNotif[Notification Consumer]
-        Kafka -->|Group: stage-analytics| ConsAnal[Analytics Consumer]
-        ConsNotif -->|Idempotent Write| DB
-        ConsAnal -->|Idempotent Write| DB
-    end
-
-    subgraph Discovery & Cache Layer
-        Fast <-->|Generation Verified| Redis[(Redis 8: Venue Cache)]
-        Fast <-->|Stdio MCP Protocol| MCP[Local MCP Venue Server]
-        MCP <--> DB
-    end
-
-    subgraph Agentic Intelligence
-        Fast <-->|ADK Runner| Orch[STAGE Orchestrator]
-        Orch -->|Handoff| SM[StageMatch Specialist]
-        Orch -->|Handoff| CA[CivicAssist Specialist]
-        Orch -->|Handoff| IF[ImpactFlow Specialist]
-        CA <-->|Dense Cosine Search| Chroma[(ChromaDB: Civic RAG)]
-        SM <-->|Call Tool| MCP
-    end
-```
+| Document | Contents & Mermaid Diagrams |
+| :--- | :--- |
+| [System & App Architecture](docs/architecture/README.md) | Overall System Architecture, Frontend/Backend Architecture |
+| [AI Agents, RAG & MCP](docs/ai-agents/README.md) | Multi-Agent Architecture, StageMatch Workflow, CivicAssist RAG Workflow, ImpactFlow Allocation Workflow, MCP Integration Architecture |
+| [Event-Driven Architecture](docs/event-driven-architecture/README.md) | Kafka Transactional Outbox & Consumers, Redis Caching Architecture |
+| [Financial System](docs/financial-system/README.md) | Model 1 Booking & `70/15/15` Settlement Lifecycle, Multi-Attendee Digital Passes |
+| [Event Models & Municipal](docs/event-models/README.md) | Model 2 Open Talent Lifecycle, Model 3 Donation Lifecycle, Municipal Documentation Lifecycle & Limitations |
+| [Database & Migrations](docs/database/README.md) | Database ER Diagram, Migrations (`m001`–`m008`), Test DB Isolation Guard |
+| [REST API Surface](docs/api/README.md) | Complete FastAPI router inventory |
+| [Security & RBAC](docs/security/README.md) | `bcrypt`, Bearer sessions, RBAC, HMAC pass signing, UCG workspace containment |
+| [Testing & Release Status](docs/testing/README.md) | Backend & Playwright commands, Phase 5.9 verification matrix |
+| [Production Deployment Blueprint](docs/deployment/README.md) | Planned GCP `asia-south1` Production Architecture & prerequisites |
 
 ---
 
-## Autonomous Multi-Agent System (Google ADK)
+## Multi-Agent System, RAG & MCP
 
-STAGE implements a hierarchical multi-agent architecture built on the **Google Agent Development Kit (`google-adk`)**:
-
-### 1. STAGE Orchestrator (`stage_orchestrator`)
-- Acts as the primary conversational coordinator and user-facing intelligence.
-- Evaluates user intent, dynamically transfers execution to specialists, and synthesizes answers across domains.
-
-### 2. StageMatch Specialist (`stage_match_agent`)
-- Evaluates acoustic fitment, seating capacities, and equipment requirements.
-- Uses **Model Context Protocol (MCP)** tools (`search_stages`, `compute_match_score`) to query venues deterministically.
-
-### 3. CivicAssist Specialist (`civic_assist_agent`)
-- Specializes in municipal sound laws, outdoor decibel limits, curfew times, and permit guidelines.
-- Leverages **ChromaDB Semantic RAG** to retrieve and cite municipal acoustic guidelines across Indian cities.
-
-### 4. ImpactFlow Specialist (`impact_flow_agent`)
-- Aligns performance genres with verified grassroots community non-profits.
-- Simulates ticket-pledge allocations and audits transparent contribution ledgers.
+- **Orchestrator:** `stage_orchestrator` delegates to `stage_match`, `civic_assist`, `impact_flow`, and `local_operator` (`backend/app/agents/orchestrator.py`).
+- **CivicAssist RAG:** Indexes `backend/data/civic_guidelines/*.json` into `backend/data/chroma_db/` using `all-MiniLM-L6-v2` and returns explicit insufficient-evidence responses when similarity is below `0.30`.
+- **MCP Venue Server:** Exposes `search_stages` and `get_stage_details` over stdio transport via `McpToolset`.
 
 ---
 
-## Core Subsystems
+## Event-Driven Architecture & Caching
 
-### 1. Model Context Protocol (MCP) Venue Server
-- Runs as an isolated stdio child process (`backend/app/mcp_server/venue_server.py`).
-- Exposes two strongly typed tools: `search_stages` and `compute_match_score`.
-- StageMatch accesses these tools via Google ADK's `McpToolset`, ensuring clean protocol separation between agent reasoning and database access.
-
-### 2. Semantic RAG Engine (ChromaDB)
-- Persistent vector collection stored in `backend/data/chroma_db`.
-- Local `sentence-transformers/all-MiniLM-L6-v2` dense embedding model running purely on CPU.
-- Indexes municipal guidelines (`DOC-CIVIC-001` through `DOC-CIVIC-004`) covering coastal, riverfront, and heritage zones in Kolkata, Mumbai, and Chennai.
-- Retrieval combines dense cosine similarity (threshold $\ge 0.35$) with exact metadata pre-filtering on `city`, `zone`, and `category`.
-
-### 3. High-Performance Venue Cache (Redis)
-- Distributed caching layer targeting `redis://127.0.0.1:6379/0`.
-- **Durable Generations**: Cache keys incorporate a durable generation counter stored in SQLite (`stage:venues:g{generation}:v{version}:{hash}`).
-- **Stale Write Elimination**: When a venue is created, the durable counter increments inside the database transaction. Concurrent in-flight reads with older generations fail closed and cannot poison the cache.
-- **Fail-Closed Fallback**: In the event of a Redis network failure, searches fall back seamlessly to SQLite without user disruption.
-
-### 4. Transactional Event Outbox & Kafka Bus
-- Guarantees **at-least-once delivery** and eliminates distributed dual-write inconsistencies.
-- Business mutations (venue creation, request updates, bookings, campaigns) write an event row to `event_outbox` in the same database transaction.
-- A background publisher thread polls pending events, produces them to the Kafka topic `stage.events` (3 partitions, replication factor 1), and marks them `published_at`.
-- Two independent consumer groups process events:
-  - `stage-notifications`: Generates in-app notifications.
-  - `stage-analytics`: Records operational metrics in `event_analytics`.
-- Consumers track processed IDs in `processed_events` for strict **idempotent deduplication**.
+- **Transactional Outbox:** Mutations write to `event_outbox` inside the same SQLite transaction, relayed by `OutboxPublisher` to Kafka topic `stage.events` (3 partitions).
+- **Isolated Consumers:** `StageConsumerManager` runs `stage-notifications[-env]` and `stage-analytics[-env]` (scoped by `STAGE_ENV`), recording `(consumer_group, event_id)` in `processed_events` and routing malformed events to `consumer_dead_letter_events`.
+- **Redis Cache:** `venue_cache.py` pairs SHA-256 filter keys with a SQLite generation counter (`platform_cache_metadata`) and `stage:venues:version`, falling back to SQLite if Redis is offline.
 
 ---
 
-## Authentication & Role-Based Workspaces
+## Financial Allocation Rules & Simulated Payments
 
-STAGE features a dedicated, secure role-based authentication system:
-
-- **Password Cryptography**: Passwords are saved as **bcrypt** hashes (`rounds=12`) with unique 128-bit per-user salts. Plaintext passwords are never stored or logged.
-- **Constant-Time Verification**: Verification uses constant-time string comparisons (`bcrypt.checkpw` and `secrets.compare_digest`) to prevent side-channel timing attacks.
-- **Session Tokens**: Server-side session tokens (`stg_tok_*`) with 256 bits of cryptographic entropy stored in `user_sessions` with 14-day expiration.
-- **Strict Authorization**: Requests without credentials to mutating endpoints receive `HTTP 401 Unauthorized`. Authenticated users attempting cross-role operations receive `HTTP 403 Forbidden`.
-- **Impersonation Prevention**: Performer pitch submissions are bound server-side to the authenticated user's verified performer profile.
-- **Ownership & Material Alterations**: Only pitch owners can edit or withdraw requests. Material term changes (date, venue, budget, title) on approved pitches automatically revert status to `pending` with audit trails.
+- **Model 1 Standard Split:** `70%` Cause / `15%` Performer / `15%` Venue Provider / `0%` Platform Fee on Net Distributable Revenue, computed with `Decimal` (`ROUND_HALF_UP`).
+- **Legacy Protection:** Incomplete legacy Model 1 events are never silently overwritten; only unpublished events with zero bookings/contributions/settlements can be explicitly updated to `70/15/15` via `POST /api/events/{event_id}/apply-standard-allocation`.
+- **Simulated Payments:** All payment charges, refunds, and Model 3 contributions are simulated locally; no live payment gateway is integrated.
 
 ---
 
-## Demo Personas & Access Instructions
+## Security & RBAC
 
-To facilitate live demonstrations, STAGE includes 5 pre-configured personas. All accounts share the standard demonstration password:
-
-`stage2026`
-
-| Persona | Email | Assigned Role | Workspace Route | Focus & Demonstration Context |
-| :--- | :--- | :--- | :--- | :--- |
-| **Aarav Mehta** | `aarav@stage.live` | `performer` | `/dashboard/performer` | Classical sitarist pairing ragas with baroque French cello; discovers stages and manages performance pitches. |
-| **Priya Sanghavi** | `priya@heritagestages.live` | `provider` | `/dashboard/provider` | Curator of heritage brick lofts; registers venues, reviews artist riders, approves/returns pitches. |
-| **Rhea Sen** | `rhea.sen@example.com` | `audience` | `/dashboard/audience` | Independent art patron; discovers live gigs, books passes, tracks cause contributions. |
-| **Delta Melody Foundation** | `organizer@deltamelody.org` | `organiser` | `/dashboard/organiser` | Cultural non-profit; launches campaigns, audits transparent impact proceeds. |
-| **STAGE Admin** | `admin@stage.live` | `admin` | `/dashboard/command` | Multi-role platform steward; inspects AI Command Centre reasoning and cross-role events. |
-
-### How to Sign In
-1. Navigate to `http://localhost:3000/login`.
-2. **1-Click Demo**: Click any persona pill (e.g. *Aarav Mehta*) in the quick-switch bar.
-3. **Standard Login**: Enter email (e.g. `aarav@stage.live`) and password `stage2026`.
-4. **Sandbox Switcher**: Use `/dashboard/demo` to jump between roles instantly.
+- `bcrypt` password hashing and Bearer session tokens (`user_sessions`).
+- Route-level `require_role(...)` enforcement across all 5 roles.
+- HMAC-SHA256 signed digital passes (`STG-PASS-*`) with constant-time verification.
+- Unified Context Gateway (UCG) path containment to `~/STAGE_Workspace` with single-use approval tokens.
 
 ---
 
-## Local Installation & Startup Commands
+## Local Installation & Running Services
 
 ### Prerequisites
-- macOS or Linux
-- Python 3.12+ (in `backend/.venv`)
-- Node.js 20+ and npm 10+
-- Apache Kafka 4.4+ (KRaft mode on `127.0.0.1:9092`)
-- Redis 8.12+ (on `127.0.0.1:6379`)
+- Python `3.12+`
+- Node.js `20+` & npm
+- Optional for full infrastructure mode: Redis (`6379`) and Apache Kafka KRaft (`9092`)
 
-### 1. Verify Background Infrastructure
-Ensure Kafka and Redis services are active:
+### 1. Backend Setup & Run
 
-```bash
-# Verify Redis
-redis-cli ping
-# Output: PONG
-
-# Verify Kafka broker
-nc -z 127.0.0.1 9092 && echo "Kafka listening on 9092"
-```
-
-### 2. Backend Startup
 ```bash
 cd backend
+python3 -m venv .venv
 source .venv/bin/activate
-
-# Launch FastAPI with auto-reload
-uvicorn app.main:app --host 127.0.0.1 --port 8000 --reload
+pip install -r requirements.txt
+cp .env.example .env
+# Edit backend/.env (set GEMINI_API_KEY if using live Gemini; otherwise offline fallback runs)
+.venv/bin/uvicorn app.main:app --host 127.0.0.1 --port 8000
 ```
-- API root: `http://127.0.0.1:8000`
-- OpenAPI docs: `http://127.0.0.1:8000/docs`
-- Health probe: `http://127.0.0.1:8000/health`
 
-### 3. Frontend Startup
-In a separate terminal:
+### 2. Frontend Setup & Run
+
 ```bash
 cd frontend
-
-# Launch Next.js development server
+npm install
+cp .env.example .env.local
 npm run dev
 ```
-- Web application: `http://localhost:3000`
-- Login portal: `http://localhost:3000/login`
+
+Open `http://localhost:3000` (API OpenAPI docs at `http://localhost:8000/docs`).
 
 ---
 
-## Verification & Test Suites
+## Environment Variables
 
-The STAGE test suite covers every layer of the platform. Execute them directly from `backend/`:
+See [backend/.env.example](backend/.env.example) and [frontend/.env.example](frontend/.env.example):
+- **Backend:** `GEMINI_API_KEY`, `STAGE_AI_MODEL`, `DATABASE_PATH`, `REDIS_URL`, `VENUE_CACHE_TTL_SECONDS`, `STAGE_ENV`, `KAFKA_BOOTSTRAP_SERVERS`, `KAFKA_TOPIC`, `KAFKA_ENABLED`, `CORS_ORIGINS`, `FRONTEND_URL`.
+- **Frontend:** `NEXT_PUBLIC_API_URL` (defaults to `http://localhost:8000`).
+
+---
+
+## Testing Instructions
+
+Run backend tests against an isolated temporary database (`DATABASE_PATH` is required in test mode):
 
 ```bash
 cd backend
-source .venv/bin/activate
-
-# 1. Security & Authentication Audit (7 suites)
-python test_security_audit.py
-
-# 2. Role Auth & Request Lifecycles (6 suites)
-python test_auth_and_requests.py
-
-# 3. REST API Surface & Booking Persistence (14 checks)
-python test_api.py
-
-# 4. Redis Cache Correctness & Durable Generations (17 tests)
-python test_redis_cache.py
-
-# 5. Local Stdio MCP Integration (6 tests)
-python test_mcp_integration.py
-
-# 6. Apache Kafka Outbox & Consumer Idempotency (14 tests)
-python test_kafka_integration.py
-
-# 7. Complete End-to-End Integration (5 phases)
-python test_final_e2e.py
+DATABASE_PATH=/tmp/stage_qa_unit.db .venv/bin/python -m unittest test_model1_allocation_defaults.py test_phase5_6_pass_and_db_isolation.py test_phase5_8_hardening.py test_phase5_9_event_contracts.py -v
 ```
 
-### Frontend Validation
+Run frontend typecheck, build, and Playwright E2E tests (against isolated QA servers on `:3001` / `:8001`):
+
 ```bash
 cd frontend
-
-# TypeScript type check
 npx tsc --noEmit
-
-# Production build
-npm run build
+./node_modules/.bin/playwright test e2e/phase5_3_acceptance.spec.ts e2e/legacy_allocation_correction.spec.ts --reporter=list
 ```
 
-*All automated test suites and production builds pass with exit code `0`.*
+---
+
+## Screenshots
+
+> Add UI screenshots under `docs/assets/` (e.g., `audience-discovery.png`, `organiser-municipal-copilot.png`, `performer-open-talent.png`, `ai-command-centre.png`) when publishing visual release notes.
 
 ---
 
-## Security Boundaries & Limitations
+## Roadmap & Known Limitations
 
-1. **Demonstration Environment**: The default configuration runs with demonstration credentials in a secure sandbox. Production deployments require replacing development secrets (`SECRET_KEY`, `ADMIN_DEV_SECRET`).
-2. **Social & Phone Login**: Google, Apple, and Phone OTP options on `/login` are classified as **UI-only demonstration / Pending credentials**. An interactive dialog discloses this status and offers immediate 1-click persona sign-in.
-3. **Admin Mode Header**: The `X-STAGE-Role: admin` header requires an explicit, verified `X-STAGE-Admin-Secret`. This secret is strictly maintained on the server and is never bundled in frontend JavaScript.
-4. **Session Storage**: Client sessions store an opaque token (`stage_auth_token`) in browser `localStorage`. Passwords and sensitive keys are never persisted in the browser.
-
----
-
-## Simulated Payment & Contribution Disclaimer
-
-> [!IMPORTANT]
-> **Simulated Operations**: All financial transactions within STAGE—including audience ticket purchases, QR pass generation (`STG-PASS-*`), and percentage-based proceeds allocated to non-profit causes—are **simulated demonstrations**. No real currency, bank accounts, credit cards, or UPI rails are accessed. Records stored in `bookings` and `contributions` are demonstration ledgers for evaluation purposes.
-
----
-
-## License
-
-This project is licensed under the MIT License — see the [LICENSE](LICENSE) file for details.
+- **Simulated Payments:** Razorpay/Cashfree/Stripe live checkout and webhook settlement triggers are not yet integrated.
+- **Database Scaling:** Local runtime uses single-writer SQLite; production multi-replica scaling requires migrating to PostgreSQL (`docs/deployment/README.md`).
+- **Municipal E-Filing:** Intimation letters are drafted and tracked through `draft -> reviewed -> submitted -> acknowledged -> approved/rejected` inside STAGE, with manual text/document export rather than direct government portal submission.
+- **Cloud Infrastructure:** Dockerfiles/Terraform/Cloud Run deployment manifests are planned in the deployment blueprint and not yet provisioned.

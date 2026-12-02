@@ -10,6 +10,10 @@ from app.routers.events_stats import router as events_stats_router
 from app.routers.passes import router as passes_router
 from app.routers.reminders import router as reminders_router
 from app.routers.settlements import router as settlements_router
+from app.routers.ucg import router as ucg_router
+from app.routers.help import router as help_router
+from app.routers.talent import router as talent_router
+from app.routers.civic_documents import router as civic_documents_router
 
 __all__ = [
     "auth_router",
@@ -24,5 +28,8 @@ __all__ = [
     "passes_router",
     "reminders_router",
     "settlements_router",
+    "ucg_router",
+    "help_router",
+    "talent_router",
+    "civic_documents_router",
 ]
-

@@ -150,7 +150,7 @@ export function CreateCampaignModal({
             <div className="p-3.5 rounded-xl bg-[#FAF4EB] border border-[#ECD9BA] text-xs text-[#A66E2E] flex items-start gap-2">
               <ShieldCheckIcon size={16} className="shrink-0 mt-0.5" />
               <div>
-                <strong>Deterministic Impact Commitment:</strong> Funds pledged by ticket buyers will adhere to the platform standard: 70% direct project funding, 20% performer honorarium stewardship, and 10% statutory reserve.
+                <strong>Transparent Allocation Rules:</strong> Model 1 fundraising events allocate net distributable revenue by default at 70% Cause / Public Benefit, 15% Performer, and 15% Venue Provider (0% hidden platform fee). Model 3 voluntary donations allocate 100% directly to the cause endowment.
               </div>
             </div>
 

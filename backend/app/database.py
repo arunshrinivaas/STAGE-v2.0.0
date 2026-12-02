@@ -1,14 +1,50 @@
 import sqlite3
 import os
+import sys
 from contextlib import contextmanager
 from app.config import settings
 
+_PROTECTED_STAGE_DB = os.path.realpath(
+    os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "stage.db")
+)
+
+
+def is_test_execution() -> bool:
+    """Detect automated test execution so tests can never fall back to backend/stage.db."""
+    if os.environ.get("STAGE_TEST_MODE") == "1":
+        return True
+    if "pytest" in sys.modules or "unittest" in sys.modules:
+        return True
+    for arg in sys.argv:
+        if os.path.basename(arg).startswith("test_"):
+            return True
+    return False
+
+
+def get_db_path() -> str:
+    """Returns dynamic database path, honoring runtime DATABASE_PATH and blocking test fallback to stage.db."""
+    env_db = (os.environ.get("DATABASE_PATH") or "").strip()
+    if is_test_execution():
+        if not env_db:
+            raise RuntimeError(
+                "Test execution requires an explicit isolated DATABASE_PATH; "
+                "fallback to backend/stage.db is blocked."
+            )
+        resolved = os.path.realpath(env_db)
+        if resolved == _PROTECTED_STAGE_DB:
+            raise RuntimeError(
+                f"Blocked: Test execution attempted to connect to the protected original database ({env_db})."
+            )
+        return env_db
+    return env_db or settings.database_path
+
 def get_db_connection():
-    db_dir = os.path.dirname(settings.database_path)
+    db_path = get_db_path()
+    db_dir = os.path.dirname(db_path)
     if db_dir and not os.path.exists(db_dir):
         os.makedirs(db_dir, exist_ok=True)
-        
-    conn = sqlite3.connect(settings.database_path, timeout=30.0, check_same_thread=False)
+
+    conn = sqlite3.connect(db_path, timeout=30.0, check_same_thread=False)
     conn.row_factory = sqlite3.Row
     conn.execute("PRAGMA foreign_keys = ON;")
     try:
@@ -30,10 +66,10 @@ def get_db():
     finally:
         conn.close()
 
-def init_db():
+def init_db(apply_migrations_flag: bool = True):
     with get_db() as conn:
         cursor = conn.cursor()
-        
+
         # 1. Users table
         cursor.execute("""
         CREATE TABLE IF NOT EXISTS users (
@@ -54,6 +90,29 @@ def init_db():
             user_cols = {col["name"] for col in cursor.fetchall()}
             if "password_hash" not in user_cols:
                 cursor.execute("ALTER TABLE users ADD COLUMN password_hash TEXT;")
+            cursor.execute("SELECT sql FROM sqlite_master WHERE type='table' AND name='users';")
+            u_sql_row = cursor.fetchone()
+            if u_sql_row and "'admin'" not in (u_sql_row["sql"] or ""):
+                cursor.execute("PRAGMA foreign_keys = OFF;")
+                cursor.execute("""
+                CREATE TABLE users_new (
+                    id TEXT PRIMARY KEY,
+                    name TEXT NOT NULL,
+                    email TEXT UNIQUE NOT NULL,
+                    role TEXT NOT NULL CHECK(role IN ('performer', 'provider', 'audience', 'organiser', 'admin')),
+                    password_hash TEXT,
+                    avatar_url TEXT,
+                    bio TEXT,
+                    created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
+                );
+                """)
+                cursor.execute("""
+                INSERT INTO users_new (id, name, email, role, password_hash, avatar_url, bio, created_at)
+                SELECT id, name, email, role, password_hash, avatar_url, bio, created_at FROM users;
+                """)
+                cursor.execute("DROP TABLE users;")
+                cursor.execute("ALTER TABLE users_new RENAME TO users;")
+                cursor.execute("PRAGMA foreign_keys = ON;")
         except Exception:
             pass
 
@@ -127,6 +186,12 @@ def init_db():
             host_policy TEXT NOT NULL,
             image_url TEXT NOT NULL,
             is_demonstration INTEGER DEFAULT 1,
+            provider_id TEXT REFERENCES users(id) ON DELETE SET NULL,
+            is_published INTEGER DEFAULT 1,
+            status TEXT NOT NULL DEFAULT 'published' CHECK(status IN ('published', 'unpublished', 'archived')),
+            status_reason TEXT,
+            status_history TEXT DEFAULT '[]',
+            updated_at TIMESTAMP,
             created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
         );
         """)
@@ -202,7 +267,7 @@ def init_db():
                         date, time, expected_audience_size, budget, currency,
                         description, status, review_note, created_at,
                         technical_rider, duration_minutes, notes, updated_at, status_history
-                    ) SELECT 
+                    ) SELECT
                         id, performer_id, performer_name, performer_handle,
                         title, art_form, preferred_location, venue_id, venue_name,
                         date, time, expected_audience_size, budget, currency,
@@ -232,6 +297,12 @@ def init_db():
             focus_area TEXT NOT NULL,
             image_url TEXT NOT NULL,
             is_demonstration INTEGER DEFAULT 1,
+            organizer_id TEXT REFERENCES users(id) ON DELETE SET NULL,
+            status TEXT NOT NULL DEFAULT 'active' CHECK(status IN ('active', 'paused', 'completed', 'withdrawn')),
+            updated_at TIMESTAMP,
+            paused_at TIMESTAMP,
+            withdrawn_at TIMESTAMP,
+            status_reason TEXT,
             created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
         );
         """)
@@ -267,6 +338,8 @@ def init_db():
             cause_percentage REAL DEFAULT 0,
             featured INTEGER DEFAULT 0,
             is_demonstration INTEGER DEFAULT 1,
+            organiser_id TEXT REFERENCES users(id) ON DELETE SET NULL,
+            status TEXT NOT NULL DEFAULT 'scheduled' CHECK(status IN ('scheduled', 'rescheduled', 'completed', 'cancelled')),
             created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
         );
         """)
@@ -293,7 +366,12 @@ def init_db():
             booked_at TEXT NOT NULL,
             qr_code_placeholder TEXT NOT NULL,
             status TEXT NOT NULL DEFAULT 'confirmed',
-            is_simulated INTEGER DEFAULT 1
+            is_simulated INTEGER DEFAULT 1,
+            user_id TEXT REFERENCES users(id) ON DELETE SET NULL,
+            cancelled_at TIMESTAMP,
+            cancellation_reason TEXT,
+            refund_status TEXT DEFAULT 'none',
+            refund_amount REAL DEFAULT 0.0
         );
         """)
 
@@ -329,8 +407,23 @@ def init_db():
             timestamp TEXT NOT NULL,
             read INTEGER DEFAULT 0,
             type TEXT NOT NULL,
+            recipient_id TEXT REFERENCES users(id) ON DELETE CASCADE,
+            source_entity_id TEXT,
+            source_entity_type TEXT,
+            dedup_key TEXT,
             created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
         );
+        """)
+        cursor.execute("CREATE INDEX IF NOT EXISTS idx_notifications_recipient ON notifications(recipient_id);")
+        cursor.execute("""
+        CREATE UNIQUE INDEX IF NOT EXISTS idx_notifications_recipient_dedup
+        ON notifications(recipient_id, dedup_key)
+        WHERE recipient_id IS NOT NULL AND dedup_key IS NOT NULL;
+        """)
+        cursor.execute("""
+        CREATE UNIQUE INDEX IF NOT EXISTS idx_notifications_role_dedup
+        ON notifications(role, dedup_key)
+        WHERE recipient_id IS NULL AND dedup_key IS NOT NULL;
         """)
 
         # 10. Platform Cache Metadata (Durable generational invalidation)
@@ -353,10 +446,32 @@ def init_db():
             created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
             published_at TIMESTAMP,
             attempts INTEGER DEFAULT 0,
-            last_error TEXT
+            last_error TEXT,
+            status TEXT NOT NULL DEFAULT 'pending' CHECK(status IN ('pending', 'claimed', 'published', 'dead_letter')),
+            claimed_by TEXT,
+            claimed_at TIMESTAMP,
+            claim_expires_at TIMESTAMP,
+            first_failed_at TIMESTAMP,
+            last_failed_at TIMESTAMP,
+            dead_lettered_at TIMESTAMP
         );
         """)
         cursor.execute("CREATE INDEX IF NOT EXISTS idx_outbox_published ON event_outbox(published_at);")
+        cursor.execute("CREATE INDEX IF NOT EXISTS idx_outbox_status_claim ON event_outbox(status, claim_expires_at, attempts);")
+        cursor.execute("CREATE INDEX IF NOT EXISTS idx_outbox_aggregate ON event_outbox(aggregate_id, created_at);")
+
+        cursor.execute("""
+        CREATE TABLE IF NOT EXISTS outbox_redrive_history (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            event_id TEXT NOT NULL REFERENCES event_outbox(event_id) ON DELETE CASCADE,
+            redriven_by TEXT NOT NULL,
+            redriven_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
+            previous_attempts INTEGER DEFAULT 0,
+            previous_last_error TEXT,
+            reason TEXT
+        );
+        """)
+        cursor.execute("CREATE INDEX IF NOT EXISTS idx_redrive_event ON outbox_redrive_history(event_id);")
 
         # 12. Idempotent Consumer Processed Events
         cursor.execute("""
@@ -380,7 +495,34 @@ def init_db():
             recorded_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
         );
         """)
+        cursor.execute("CREATE UNIQUE INDEX IF NOT EXISTS idx_event_analytics_event_id ON event_analytics(event_id);")
         cursor.execute("CREATE INDEX IF NOT EXISTS idx_analytics_event_type ON event_analytics(event_type);")
+
+        # 13b. Consumer Dead-Letter & Failure Observability
+        cursor.execute("""
+        CREATE TABLE IF NOT EXISTS consumer_dead_letter_events (
+            id TEXT PRIMARY KEY,
+            consumer_group TEXT NOT NULL,
+            event_id TEXT NOT NULL,
+            event_type TEXT,
+            aggregate_type TEXT,
+            aggregate_id TEXT,
+            failure_category TEXT NOT NULL,
+            error_message TEXT NOT NULL,
+            payload TEXT,
+            attempts INTEGER DEFAULT 1,
+            first_seen_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
+            last_seen_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
+            status TEXT NOT NULL DEFAULT 'unresolved',
+            resolved_by TEXT,
+            resolved_at TIMESTAMP,
+            resolution_note TEXT
+        );
+        """)
+        cursor.execute("CREATE INDEX IF NOT EXISTS idx_consumer_dlq_group ON consumer_dead_letter_events(consumer_group);")
+        cursor.execute("CREATE INDEX IF NOT EXISTS idx_consumer_dlq_category ON consumer_dead_letter_events(failure_category);")
+        cursor.execute("CREATE INDEX IF NOT EXISTS idx_consumer_dlq_status ON consumer_dead_letter_events(status);")
+        cursor.execute("CREATE UNIQUE INDEX IF NOT EXISTS idx_consumer_dlq_event ON consumer_dead_letter_events(consumer_group, event_id, failure_category);")
 
         # 14. Persistent User Reminders
         cursor.execute("""
@@ -403,23 +545,75 @@ def init_db():
         """)
         cursor.execute("CREATE INDEX IF NOT EXISTS idx_reminders_user_status ON user_reminders(user_id, status);")
 
-        # 15. Verified Digital Passes
+        # 15. Verified Digital Passes (one pass per attendee/ticket)
         cursor.execute("""
         CREATE TABLE IF NOT EXISTS digital_passes (
             id TEXT PRIMARY KEY,
-            booking_id TEXT UNIQUE NOT NULL REFERENCES bookings(id) ON DELETE CASCADE,
+            booking_id TEXT NOT NULL REFERENCES bookings(id) ON DELETE CASCADE,
             event_id TEXT NOT NULL REFERENCES events(id),
             user_id TEXT REFERENCES users(id),
             booking_code TEXT NOT NULL,
+            pass_index INTEGER NOT NULL DEFAULT 1,
+            attendee_name TEXT,
+            attendee_email TEXT,
+            attendee_age INTEGER,
             verification_token TEXT UNIQUE NOT NULL,
             token_signature TEXT NOT NULL,
             status TEXT NOT NULL DEFAULT 'valid' CHECK(status IN ('valid', 'used', 'cancelled', 'revoked')),
             issued_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
             used_at TIMESTAMP,
             used_by_scanner TEXT,
-            checkin_device_id TEXT
+            checkin_device_id TEXT,
+            UNIQUE(booking_id, pass_index)
         );
         """)
+        # Non-destructive migration: upgrade legacy 1-pass-per-booking UNIQUE(booking_id) schema to 1-pass-per-attendee
+        try:
+            cursor.execute("PRAGMA table_info(digital_passes);")
+            dp_cols = {col["name"] for col in cursor.fetchall()}
+            cursor.execute("SELECT sql FROM sqlite_master WHERE type='table' AND name='digital_passes';")
+            dp_sql_row = cursor.fetchone()
+            dp_sql = dp_sql_row["sql"] if dp_sql_row else ""
+            if "pass_index" not in dp_cols or "booking_id TEXT UNIQUE" in dp_sql:
+                cursor.execute("PRAGMA foreign_keys = OFF;")
+                cursor.execute("""
+                CREATE TABLE digital_passes_new (
+                    id TEXT PRIMARY KEY,
+                    booking_id TEXT NOT NULL REFERENCES bookings(id) ON DELETE CASCADE,
+                    event_id TEXT NOT NULL REFERENCES events(id),
+                    user_id TEXT REFERENCES users(id),
+                    booking_code TEXT NOT NULL,
+                    pass_index INTEGER NOT NULL DEFAULT 1,
+                    attendee_name TEXT,
+                    attendee_email TEXT,
+                    attendee_age INTEGER,
+                    verification_token TEXT UNIQUE NOT NULL,
+                    token_signature TEXT NOT NULL,
+                    status TEXT NOT NULL DEFAULT 'valid' CHECK(status IN ('valid', 'used', 'cancelled', 'revoked')),
+                    issued_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
+                    used_at TIMESTAMP,
+                    used_by_scanner TEXT,
+                    checkin_device_id TEXT,
+                    UNIQUE(booking_id, pass_index)
+                );
+                """)
+                cursor.execute("""
+                INSERT INTO digital_passes_new (
+                    id, booking_id, event_id, user_id, booking_code, pass_index,
+                    verification_token, token_signature, status, issued_at,
+                    used_at, used_by_scanner, checkin_device_id
+                )
+                SELECT
+                    id, booking_id, event_id, user_id, booking_code, 1,
+                    verification_token, token_signature, status, issued_at,
+                    used_at, used_by_scanner, checkin_device_id
+                FROM digital_passes;
+                """)
+                cursor.execute("DROP TABLE digital_passes;")
+                cursor.execute("ALTER TABLE digital_passes_new RENAME TO digital_passes;")
+                cursor.execute("PRAGMA foreign_keys = ON;")
+        except Exception:
+            pass
         cursor.execute("CREATE INDEX IF NOT EXISTS idx_passes_token ON digital_passes(verification_token);")
         cursor.execute("CREATE INDEX IF NOT EXISTS idx_passes_booking ON digital_passes(booking_id);")
 
@@ -446,12 +640,19 @@ def init_db():
             campaign_id TEXT NOT NULL REFERENCES causes(id),
             event_id TEXT NOT NULL REFERENCES events(id),
             gross_amount TEXT NOT NULL,
+            refunds_and_deductions TEXT NOT NULL DEFAULT '0.00',
+            net_distributable_amount TEXT,
             performer_share TEXT NOT NULL,
+            venue_share TEXT NOT NULL DEFAULT '0.00',
             cause_share TEXT NOT NULL,
-            platform_fee TEXT NOT NULL,
+            platform_fee TEXT NOT NULL DEFAULT '0.00',
             rounding_remainder TEXT NOT NULL DEFAULT '0.00',
+            cause_pct TEXT,
+            performer_pct TEXT,
+            venue_pct TEXT,
+            platform_pct TEXT DEFAULT '0.00',
             currency TEXT NOT NULL DEFAULT '₹',
-            calculation_version TEXT NOT NULL DEFAULT 'v1.0',
+            calculation_version TEXT NOT NULL DEFAULT 'model_1_70_15_15_v1',
             status TEXT NOT NULL DEFAULT 'pending' CHECK(status IN ('pending', 'approved', 'settled', 'failed', 'reversed')),
             settled_at TIMESTAMP,
             reconciled INTEGER NOT NULL DEFAULT 1,
@@ -461,13 +662,34 @@ def init_db():
         """)
         cursor.execute("CREATE INDEX IF NOT EXISTS idx_settlements_status ON financial_settlements(status);")
 
+        # 17b. Authoritative Tripartite Settlement Allocations (Net Distributable Revenue Breakdown)
+        cursor.execute("""
+        CREATE TABLE IF NOT EXISTS settlement_allocations (
+            settlement_id TEXT PRIMARY KEY REFERENCES financial_settlements(id) ON DELETE CASCADE,
+            gross_amount TEXT NOT NULL,
+            refunds_and_deductions TEXT NOT NULL DEFAULT '0.00',
+            net_distributable_amount TEXT NOT NULL,
+            cause_share TEXT NOT NULL,
+            performer_share TEXT NOT NULL,
+            venue_share TEXT NOT NULL DEFAULT '0.00',
+            platform_fee TEXT NOT NULL DEFAULT '0.00',
+            cause_pct TEXT NOT NULL,
+            performer_pct TEXT NOT NULL,
+            venue_pct TEXT NOT NULL,
+            platform_pct TEXT NOT NULL DEFAULT '0.00',
+            calculation_version TEXT NOT NULL,
+            revenue_base TEXT NOT NULL DEFAULT 'net_distributable_revenue',
+            created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
+        );
+        """)
+
         # 18. Immutable Settlement Transaction Ledger (Append-Only Journal)
         cursor.execute("""
         CREATE TABLE IF NOT EXISTS settlement_ledger (
             id INTEGER PRIMARY KEY AUTOINCREMENT,
             settlement_id TEXT NOT NULL REFERENCES financial_settlements(id),
             entry_type TEXT NOT NULL CHECK(entry_type IN ('credit', 'debit', 'allocation', 'payout', 'reversal')),
-            account TEXT NOT NULL CHECK(account IN ('escrow', 'performer_payout', 'cause_endowment', 'platform_operations')),
+            account TEXT NOT NULL CHECK(account IN ('escrow', 'performer_payout', 'venue_payout', 'cause_endowment', 'platform_operations')),
             amount TEXT NOT NULL,
             currency TEXT NOT NULL DEFAULT '₹',
             balance_after TEXT NOT NULL,
@@ -477,4 +699,200 @@ def init_db():
         """)
         cursor.execute("CREATE INDEX IF NOT EXISTS idx_ledger_settlement ON settlement_ledger(settlement_id);")
 
+        # 19. User Devices (STAGE Unified Context Gateway)
+        cursor.execute("""
+        CREATE TABLE IF NOT EXISTS user_devices (
+            id TEXT PRIMARY KEY,
+            user_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+            device_name TEXT NOT NULL,
+            platform TEXT NOT NULL,
+            os_version TEXT,
+            architecture TEXT,
+            daemon_version TEXT,
+            capabilities_json TEXT,
+            device_token_hash TEXT NOT NULL UNIQUE,
+            pairing_code TEXT,
+            pairing_expires_at TIMESTAMP,
+            is_active INTEGER DEFAULT 1,
+            last_connected_at TIMESTAMP,
+            created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
+        );
+        """)
+        cursor.execute("CREATE INDEX IF NOT EXISTS idx_devices_user ON user_devices(user_id);")
+        cursor.execute("CREATE INDEX IF NOT EXISTS idx_devices_token_hash ON user_devices(device_token_hash);")
+        cursor.execute("CREATE INDEX IF NOT EXISTS idx_devices_pairing_code ON user_devices(pairing_code);")
 
+        # Migrate existing user_devices if missing Milestone 2 columns
+        cursor.execute("PRAGMA table_info(user_devices);")
+        existing_cols = {row[1] for row in cursor.fetchall()}
+        for col_name, col_type in [
+            ("os_version", "TEXT"),
+            ("architecture", "TEXT"),
+            ("daemon_version", "TEXT"),
+            ("capabilities_json", "TEXT"),
+        ]:
+            if col_name not in existing_cols:
+                cursor.execute(f"ALTER TABLE user_devices ADD COLUMN {col_name} {col_type};")
+
+        # 20. Device Adapter Permissions
+        cursor.execute("""
+        CREATE TABLE IF NOT EXISTS device_adapter_permissions (
+            device_id TEXT NOT NULL REFERENCES user_devices(id) ON DELETE CASCADE,
+            adapter_name TEXT NOT NULL,
+            allow_read INTEGER DEFAULT 1,
+            allow_mutate INTEGER DEFAULT 0,
+            scoped_root_path TEXT,
+            updated_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
+            PRIMARY KEY (device_id, adapter_name)
+        );
+        """)
+
+        # 21. UCG Approval Tokens (Explicit one-time user authorization with replay protection)
+        cursor.execute("""
+        CREATE TABLE IF NOT EXISTS ucg_approval_tokens (
+            id TEXT PRIMARY KEY,
+            user_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+            device_id TEXT NOT NULL REFERENCES user_devices(id) ON DELETE CASCADE,
+            action_type TEXT NOT NULL,
+            action_digest TEXT NOT NULL,
+            preview_payload_json TEXT NOT NULL,
+            is_used INTEGER DEFAULT 0,
+            used_at TIMESTAMP,
+            expires_at TIMESTAMP NOT NULL,
+            created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
+        );
+        """)
+        cursor.execute("CREATE INDEX IF NOT EXISTS idx_approval_tokens_user ON ucg_approval_tokens(user_id);")
+        cursor.execute("CREATE INDEX IF NOT EXISTS idx_approval_tokens_device ON ucg_approval_tokens(device_id);")
+        cursor.execute("CREATE INDEX IF NOT EXISTS idx_approval_tokens_digest ON ucg_approval_tokens(action_digest);")
+
+        # 22. UCG Audit Ledger (Idempotent tracking and native execution audit records)
+        cursor.execute("""
+        CREATE TABLE IF NOT EXISTS ucg_audit_ledger (
+            id TEXT PRIMARY KEY,
+            operation_id TEXT NOT NULL,
+            user_id TEXT NOT NULL REFERENCES users(id),
+            device_id TEXT NOT NULL REFERENCES user_devices(id),
+            adapter_name TEXT NOT NULL,
+            action TEXT NOT NULL,
+            idempotency_key TEXT UNIQUE,
+            status TEXT NOT NULL,
+            external_ref_id TEXT,
+            details_json TEXT,
+            created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
+        );
+        """)
+        cursor.execute("CREATE INDEX IF NOT EXISTS idx_ucg_audit_user ON ucg_audit_ledger(user_id);")
+        cursor.execute("CREATE INDEX IF NOT EXISTS idx_ucg_audit_device ON ucg_audit_ledger(device_id);")
+        cursor.execute("CREATE INDEX IF NOT EXISTS idx_ucg_audit_idempotency ON ucg_audit_ledger(idempotency_key);")
+        cursor.execute("CREATE INDEX IF NOT EXISTS idx_ucg_audit_op ON ucg_audit_ledger(operation_id);")
+
+        # 23. User Saved Events (Persistent Patron Favorites)
+        cursor.execute("""
+        CREATE TABLE IF NOT EXISTS user_saved_events (
+            id TEXT PRIMARY KEY,
+            user_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+            event_id TEXT NOT NULL REFERENCES events(id) ON DELETE CASCADE,
+            created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
+            UNIQUE(user_id, event_id)
+        );
+        """)
+        cursor.execute("CREATE INDEX IF NOT EXISTS idx_saved_events_user ON user_saved_events(user_id);")
+        cursor.execute("CREATE INDEX IF NOT EXISTS idx_saved_events_event ON user_saved_events(event_id);")
+
+        # 24. User Notification Reads (Independent per-user read receipts)
+        cursor.execute("""
+        CREATE TABLE IF NOT EXISTS user_notification_reads (
+            user_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+            notification_id TEXT NOT NULL REFERENCES notifications(id) ON DELETE CASCADE,
+            read_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
+            PRIMARY KEY (user_id, notification_id)
+        );
+        """)
+        cursor.execute("CREATE INDEX IF NOT EXISTS idx_user_notif_reads_user ON user_notification_reads(user_id);")
+        cursor.execute("CREATE INDEX IF NOT EXISTS idx_user_notif_reads_notif ON user_notification_reads(notification_id);")
+
+        # 25. Cause Change History (Auditable tracking of cause campaign modifications)
+        cursor.execute("""
+        CREATE TABLE IF NOT EXISTS cause_change_history (
+            id TEXT PRIMARY KEY,
+            cause_id TEXT NOT NULL REFERENCES causes(id) ON DELETE CASCADE,
+            actor_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+            actor_name TEXT,
+            actor_role TEXT NOT NULL,
+            change_type TEXT NOT NULL CHECK(change_type IN ('status_change', 'details_update', 'created')),
+            changed_fields TEXT NOT NULL,
+            previous_values TEXT NOT NULL,
+            new_values TEXT NOT NULL,
+            reason TEXT,
+            notification_refs TEXT,
+            created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
+        );
+        """)
+        cursor.execute("CREATE INDEX IF NOT EXISTS idx_cause_change_history_cause ON cause_change_history(cause_id);")
+        cursor.execute("CREATE INDEX IF NOT EXISTS idx_causes_status ON causes(status);")
+        cursor.execute("CREATE INDEX IF NOT EXISTS idx_causes_organizer_id ON causes(organizer_id);")
+
+        # 26. Performer Talent Applications (Open Talent Applications workflow)
+        cursor.execute("""
+        CREATE TABLE IF NOT EXISTS performer_talent_applications (
+            id TEXT PRIMARY KEY,
+            event_id TEXT NOT NULL REFERENCES events(id) ON DELETE CASCADE,
+            performer_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+            performer_name TEXT NOT NULL,
+            performer_handle TEXT,
+            art_form TEXT NOT NULL,
+            sample_work_url TEXT,
+            statement TEXT,
+            technical_requirements TEXT,
+            status TEXT NOT NULL DEFAULT 'submitted' CHECK(status IN ('submitted', 'under_review', 'accepted', 'rejected', 'withdrawn')),
+            status_reason TEXT,
+            applied_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
+            updated_at TIMESTAMP,
+            withdrawn_at TIMESTAMP,
+            UNIQUE(event_id, performer_id)
+        );
+        """)
+        cursor.execute("CREATE INDEX IF NOT EXISTS idx_talent_apps_event ON performer_talent_applications(event_id);")
+        cursor.execute("CREATE INDEX IF NOT EXISTS idx_talent_apps_performer ON performer_talent_applications(performer_id);")
+        cursor.execute("CREATE INDEX IF NOT EXISTS idx_stage_venues_provider ON stage_venues(provider_id);")
+        cursor.execute("CREATE INDEX IF NOT EXISTS idx_stage_venues_published ON stage_venues(is_published, status);")
+
+        # 27. Municipal Benefit Intimation Documents (Structured Lifecycle & Versioning)
+        cursor.execute("""
+        CREATE TABLE IF NOT EXISTS municipal_intimation_documents (
+            id TEXT PRIMARY KEY,
+            cause_id TEXT REFERENCES causes(id) ON DELETE SET NULL,
+            event_id TEXT REFERENCES events(id) ON DELETE SET NULL,
+            venue_id TEXT REFERENCES stage_venues(id) ON DELETE SET NULL,
+            organiser_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+            title TEXT NOT NULL,
+            status TEXT NOT NULL DEFAULT 'Draft' CHECK(status IN ('Draft', 'Reviewed by organiser', 'Submitted', 'Acknowledged', 'Approved', 'Rejected')),
+            version INTEGER NOT NULL DEFAULT 1,
+            structured_data_json TEXT NOT NULL,
+            rendered_text TEXT NOT NULL,
+            validation_report_json TEXT NOT NULL,
+            rag_sources_json TEXT NOT NULL,
+            generation_mode TEXT NOT NULL DEFAULT 'deterministic_template',
+            model_used TEXT,
+            reviewed_by TEXT,
+            reviewed_at TIMESTAMP,
+            submitted_at TIMESTAMP,
+            status_history_json TEXT NOT NULL DEFAULT '[]',
+            created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
+            updated_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
+        );
+        """)
+        cursor.execute("CREATE INDEX IF NOT EXISTS idx_municipal_docs_organiser ON municipal_intimation_documents(organiser_id);")
+        cursor.execute("CREATE INDEX IF NOT EXISTS idx_municipal_docs_cause ON municipal_intimation_documents(cause_id);")
+
+    # Authoritative Migration Lifecycle:
+    # 1. Establish database connection (get_db context above).
+    # 2. Bootstrap migration tracking safely (schema_migrations).
+    # 3. Discover and apply pending migrations (skipping live stage.db without authorization).
+    # 4. Verify resulting schema.
+    # 5. Seeding occurs after migrations complete.
+    # 6. Idempotent repeated execution.
+    if apply_migrations_flag:
+        from app.migrations.runner import apply_migrations
+        apply_migrations(database_path=get_db_path())

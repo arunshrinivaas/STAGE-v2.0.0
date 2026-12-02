@@ -393,6 +393,67 @@ def export_my_calendar_ics(current_user: Dict[str, Any] = Depends(get_current_us
         },
     )
 
+@router.get("/me/saved-events")
+def get_saved_events(current_user: Dict[str, Any] = Depends(get_current_user)):
+    """Retrieve persistent saved events (favorites) for the authenticated user."""
+    user_id = current_user["id"]
+    with get_db() as conn:
+        cursor = conn.cursor()
+        cursor.execute("PRAGMA table_info(user_saved_events);")
+        if not cursor.fetchall():
+            return {"savedEventIds": [], "events": []}
+
+        cursor.execute("""
+        SELECT e.*, se.created_at as saved_at
+        FROM user_saved_events se
+        JOIN events e ON se.event_id = e.id
+        WHERE se.user_id = ?
+        ORDER BY se.created_at DESC;
+        """, (user_id,))
+        rows = cursor.fetchall()
+        from app.routers.events import row_to_event
+        return {
+            "savedEventIds": [r["id"] for r in rows],
+            "events": [row_to_event(r) for r in rows],
+        }
+
+@router.post("/me/saved-events/{event_id}", status_code=201)
+def save_event(
+    event_id: str,
+    current_user: Dict[str, Any] = Depends(get_current_user),
+):
+    """Save an event to user's persistent favorites with foreign key integrity."""
+    user_id = current_user["id"]
+    now_iso = datetime.now(timezone.utc).strftime("%Y-%m-%d %H:%M:%S")
+    with get_db() as conn:
+        cursor = conn.cursor()
+        # Verify event exists
+        cursor.execute("SELECT id FROM events WHERE id = ?;", (event_id,))
+        if not cursor.fetchone():
+            raise HTTPException(status_code=404, detail=f"Event '{event_id}' not found.")
+
+        save_id = f"save-{int(time.time() * 1000)}"
+        cursor.execute("""
+        INSERT OR IGNORE INTO user_saved_events (id, user_id, event_id, created_at)
+        VALUES (?, ?, ?, ?);
+        """, (save_id, user_id, event_id, now_iso))
+    return {"status": "saved", "eventId": event_id, "userId": user_id, "savedAt": now_iso}
+
+@router.delete("/me/saved-events/{event_id}")
+def unsave_event(
+    event_id: str,
+    current_user: Dict[str, Any] = Depends(get_current_user),
+):
+    """Remove an event from user's persistent favorites."""
+    user_id = current_user["id"]
+    with get_db() as conn:
+        cursor = conn.cursor()
+        cursor.execute("""
+        DELETE FROM user_saved_events
+        WHERE user_id = ? AND event_id = ?;
+        """, (user_id, event_id))
+    return {"status": "removed", "eventId": event_id, "userId": user_id}
+
 @router.get("/{user_id}", response_model=UserResponse)
 def get_user(user_id: str):
     with get_db() as conn:

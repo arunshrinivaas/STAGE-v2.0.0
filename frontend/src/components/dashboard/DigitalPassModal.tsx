@@ -15,9 +15,10 @@ import {
 interface DigitalPassModalProps {
   booking: AudienceBooking | null;
   onClose: () => void;
+  onCancelBooking?: (booking: AudienceBooking) => void;
 }
 
-export function DigitalPassModal({ booking, onClose }: DigitalPassModalProps) {
+export function DigitalPassModal({ booking, onClose, onCancelBooking }: DigitalPassModalProps) {
   const [passData, setPassData] = useState<any | null>(null);
   const [copiedUrl, setCopiedUrl] = useState(false);
   const [shareSuccess, setShareSuccess] = useState(false);
@@ -31,16 +32,17 @@ export function DigitalPassModal({ booking, onClose }: DigitalPassModalProps) {
           setPassData({
             verification_token: `stg_tok_${booking.bookingCode}`,
             verification_url: `http://localhost:3000/verify-pass?token=stg_tok_${booking.bookingCode}`,
-            status: "valid",
+            status: booking.status === "cancelled" ? "cancelled" : "valid",
           });
         });
     }
-  }, [booking?.id, booking?.bookingCode]);
+  }, [booking?.id, booking?.bookingCode, booking?.status]);
 
   if (!booking) return null;
 
+  const isCancelled = booking.status === "cancelled" || passData?.status === "cancelled";
   const verificationUrl = passData?.verification_url || `http://localhost:3000/verify-pass?token=stg_tok_${booking.bookingCode}`;
-  const passStatus = passData?.status || "valid";
+  const passStatus = isCancelled ? "cancelled" : (passData?.status || "valid");
 
   const handleShare = async () => {
     if (navigator.share) {
@@ -180,72 +182,106 @@ export function DigitalPassModal({ booking, onClose }: DigitalPassModalProps) {
 
           {/* Real Cryptographic QR Code */}
           <div className="text-center p-4 bg-white rounded-2xl border border-[#E8E5DC] space-y-2.5">
-            <div className="flex justify-center">
-              <QrCodeSvg value={verificationUrl} size={150} />
+            {isCancelled && (
+              <div className="p-2.5 rounded-xl bg-red-50 border border-red-200 text-red-700 text-xs font-semibold mb-2">
+                ⚠️ PASS VOIDED &amp; CANCELLED — NOT VALID FOR ENTRANCE
+              </div>
+            )}
+            <div className="flex justify-center relative">
+              <div className={isCancelled ? "opacity-25 grayscale" : ""}>
+                <QrCodeSvg value={verificationUrl} size={150} />
+              </div>
+              {isCancelled && (
+                <div className="absolute inset-0 flex items-center justify-center">
+                  <span className="px-4 py-1.5 rounded-lg bg-red-600 text-white font-mono font-bold text-xs uppercase tracking-widest shadow-md">
+                    Voided
+                  </span>
+                </div>
+              )}
             </div>
             <div className="font-mono text-[11px] text-[#8E897F]">
               {booking.bookingCode}
             </div>
             <p className="text-[10px] text-[#8E897F]">
-              Cryptographically signed token. Scan at venue entrance for admission check-in.
+              {isCancelled
+                ? "This pass has been formally cancelled. Venue door stewards will reject this QR code upon check-in."
+                : "Cryptographically signed token. Scan at venue entrance for admission check-in."}
             </p>
-            <div className="pt-1 flex items-center justify-center gap-2">
-              <a
-                href={`/verify-pass?token=${encodeURIComponent(passData?.verification_token || "")}`}
-                target="_blank"
-                rel="noreferrer"
-                className="text-[10px] text-[#C85A32] hover:underline font-medium"
-              >
-                Open Verification Screen &rarr;
-              </a>
-              <span className="text-[#D5D1C6]">·</span>
-              <button
-                type="button"
-                onClick={handleShare}
-                className="text-[10px] text-[#191817] hover:text-[#C85A32] font-medium transition-colors"
-              >
-                {copiedUrl ? "Link Copied!" : shareSuccess ? "Shared!" : "Share Pass"}
-              </button>
-            </div>
+            {!isCancelled && (
+              <div className="pt-1 flex items-center justify-center gap-2">
+                <a
+                  href={`/verify-pass?token=${encodeURIComponent(passData?.verification_token || "")}`}
+                  target="_blank"
+                  rel="noreferrer"
+                  className="text-[10px] text-[#C85A32] hover:underline font-medium"
+                >
+                  Open Verification Screen &rarr;
+                </a>
+                <span className="text-[#D5D1C6]">·</span>
+                <button
+                  type="button"
+                  onClick={handleShare}
+                  className="text-[10px] text-[#191817] hover:text-[#C85A32] font-medium transition-colors"
+                >
+                  {copiedUrl ? "Link Copied!" : shareSuccess ? "Shared!" : "Share Pass"}
+                </button>
+              </div>
+            )}
           </div>
 
-          {/* Calendar Actions */}
-          <div className="p-3 bg-[#F4F2EC]/60 border border-[#E8E5DC] rounded-xl space-y-1.5">
-            <div className="text-[11px] font-semibold text-[#191817] flex items-center gap-1.5">
-              <CalendarIcon size={13} className="text-[#C85A32]" />
-              <span>Add to Your Calendar:</span>
+          {/* Calendar Actions (Active Passes Only) */}
+          {!isCancelled && (
+            <div className="p-3 bg-[#F4F2EC]/60 border border-[#E8E5DC] rounded-xl space-y-1.5">
+              <div className="text-[11px] font-semibold text-[#191817] flex items-center gap-1.5">
+                <CalendarIcon size={13} className="text-[#C85A32]" />
+                <span>Add to Your Calendar:</span>
+              </div>
+              <div className="flex flex-wrap gap-1.5">
+                <button
+                  type="button"
+                  onClick={() => downloadIcsFile(calendarPayload)}
+                  className="px-2.5 py-1 rounded-full bg-white border border-[#E8E5DC] text-[10px] font-medium text-[#191817] hover:border-[#C85A32] transition-colors"
+                >
+                  Apple Calendar (.ics)
+                </button>
+                <button
+                  type="button"
+                  onClick={() => window.open(generateGoogleCalendarUrl(calendarPayload), "_blank")}
+                  className="px-2.5 py-1 rounded-full bg-white border border-[#E8E5DC] text-[10px] font-medium text-[#191817] hover:border-[#C85A32] transition-colors"
+                >
+                  Google Calendar
+                </button>
+                <button
+                  type="button"
+                  onClick={() => window.open(generateOutlookCalendarUrl(calendarPayload), "_blank")}
+                  className="px-2.5 py-1 rounded-full bg-white border border-[#E8E5DC] text-[10px] font-medium text-[#191817] hover:border-[#C85A32] transition-colors"
+                >
+                  Outlook
+                </button>
+              </div>
             </div>
-            <div className="flex flex-wrap gap-1.5">
-              <button
-                type="button"
-                onClick={() => downloadIcsFile(calendarPayload)}
-                className="px-2.5 py-1 rounded-full bg-white border border-[#E8E5DC] text-[10px] font-medium text-[#191817] hover:border-[#C85A32] transition-colors"
-              >
-                Apple Calendar (.ics)
-              </button>
-              <button
-                type="button"
-                onClick={() => window.open(generateGoogleCalendarUrl(calendarPayload), "_blank")}
-                className="px-2.5 py-1 rounded-full bg-white border border-[#E8E5DC] text-[10px] font-medium text-[#191817] hover:border-[#C85A32] transition-colors"
-              >
-                Google Calendar
-              </button>
-              <button
-                type="button"
-                onClick={() => window.open(generateOutlookCalendarUrl(calendarPayload), "_blank")}
-                className="px-2.5 py-1 rounded-full bg-white border border-[#E8E5DC] text-[10px] font-medium text-[#191817] hover:border-[#C85A32] transition-colors"
-              >
-                Outlook
-              </button>
-            </div>
-          </div>
+          )}
 
-          <button
-            onClick={onClose}
-            className="w-full py-2.5 rounded-full bg-[#191817] text-white hover:bg-[#2D2A26] font-medium text-xs transition-colors"
-          >
-            Close Pass
-          </button>
+          <div className="space-y-2">
+            {!isCancelled && onCancelBooking && (
+              <button
+                type="button"
+                onClick={() => {
+                  onClose();
+                  onCancelBooking(booking);
+                }}
+                className="w-full py-2 rounded-full border border-red-200 text-red-600 hover:bg-red-50 text-xs font-medium transition-colors"
+              >
+                Cancel this Booking
+              </button>
+            )}
+            <button
+              onClick={onClose}
+              className="w-full py-2.5 rounded-full bg-[#191817] text-white hover:bg-[#2D2A26] font-medium text-xs transition-colors"
+            >
+              Close Pass
+            </button>
+          </div>
         </div>
       </div>
     </div>

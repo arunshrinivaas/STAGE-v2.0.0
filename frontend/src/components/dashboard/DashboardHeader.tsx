@@ -402,6 +402,15 @@ export function DashboardHeader() {
                     </button>
 
                     <Link
+                      href="/help"
+                      onClick={() => setUserMenuOpen(false)}
+                      className="w-full flex items-center gap-2 p-2 rounded-xl text-left text-xs text-[#191817] hover:bg-[#F4F2EC] transition-colors"
+                    >
+                      <span>Help & FAQ Centre</span>
+                      <span className="text-[#8E897F] ml-auto">?</span>
+                    </Link>
+
+                    <Link
                       href="/"
                       onClick={() => setUserMenuOpen(false)}
                       className="w-full flex items-center gap-2 p-2 rounded-xl text-left text-xs text-[#191817] hover:bg-[#F4F2EC] transition-colors"

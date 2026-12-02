@@ -14,10 +14,14 @@ import {
   PerformanceEvent,
   StageVenue,
   SocialCause,
+  CauseChangeHistoryEntry,
+  TalentApplication,
   PerformanceRequest,
   AudienceBooking,
   PlatformNotification,
   LedgerEntry,
+  ArtCategory,
+  DigitalPassItem,
 } from "@/types";
 import {
   MOCK_PERFORMANCES,
@@ -476,6 +480,8 @@ interface StageStoreContextType {
   causes: SocialCause[];
   notifications: PlatformNotification[];
   ledger: LedgerEntry[];
+  myPasses: DigitalPassItem[];
+  refreshMyPasses: () => Promise<void>;
 
   // Request Lifecycle Actions
   createPerformanceRequest: (
@@ -485,7 +491,7 @@ interface StageStoreContextType {
     id: string,
     updates: Partial<PerformanceRequest>
   ) => Promise<PerformanceRequest>;
-  withdrawRequest: (id: string) => Promise<PerformanceRequest>;
+  withdrawRequest: (id: string, reason?: string) => Promise<PerformanceRequest>;
   resubmitRequest: (id: string) => Promise<PerformanceRequest>;
   updateRequestStatus: (
     id: string,
@@ -493,16 +499,91 @@ interface StageStoreContextType {
     note?: string
   ) => Promise<void>;
 
+  // Open Talent Opportunities & Applications
+  talentOpportunities: PerformanceEvent[];
+  myTalentApplications: TalentApplication[];
+  refreshTalentOpportunities: () => Promise<void>;
+  refreshMyTalentApplications: () => Promise<void>;
+  applyToTalentOpportunity: (
+    eventId: string,
+    payload: {
+      artForm: string;
+      sampleWorkUrl?: string;
+      statement?: string;
+      technicalRequirements?: string;
+    }
+  ) => Promise<TalentApplication>;
+  withdrawTalentApplication: (
+    applicationId: string,
+    reason?: string
+  ) => Promise<TalentApplication>;
+
   // Other Actions
   addVenue: (
     venue: Omit<StageVenue, "id" | "isDemonstration">
   ) => Promise<void>;
+  createEvent: (payload: {
+    title: string;
+    artForm: Exclude<ArtCategory, "All">;
+    subGenre?: string;
+    date: string;
+    time: string;
+    venueId?: string;
+    venueName?: string;
+    city?: string;
+    totalSeats?: number;
+    priceLabel?: string;
+    description?: string;
+    imageUrl?: string;
+    eventModel: "model_1_commercial" | "model_2_open_talent" | "model_3_cause_driven";
+    ticketingType: "paid_pass" | "free_rsvp" | "open_walkin";
+    performerId?: string;
+    performerName?: string;
+    performerHandle?: string;
+    ticketPrice?: number;
+    causeId?: string;
+    causeName?: string;
+    causePercentage?: number;
+    performerPercentage?: number;
+    venuePercentage?: number;
+    beneficiaryName?: string;
+    verificationTier?: string;
+    attendanceMode?: "seated" | "standing" | "mixed";
+    seatedAttendance?: number;
+    standingAttendance?: number;
+    mixedCapacityLimit?: number;
+  }) => Promise<PerformanceEvent>;
+  makeVoluntaryContribution: (
+    causeId: string,
+    amount: number,
+    donorName?: string,
+    donorEmail?: string,
+    eventId?: string,
+    paymentOptions?: {
+      paymentMethod?: "upi" | "credit_card" | "debit_card" | "net_banking" | "digital_wallet";
+      paymentAmount?: number;
+      idempotencyKey?: string;
+      simulatedOutcome?: "successful" | "failed" | "cancelled";
+    }
+  ) => Promise<LedgerEntry>;
   bookEvent: (
     eventId: string,
     ticketCount: number,
     attendeeName: string,
-    attendeeEmail: string
+    attendeeEmail: string,
+    purchaserPhone?: string,
+    attendees?: Array<{ fullName: string; age: number }>,
+    paymentOptions?: {
+      paymentMethod?: "upi" | "credit_card" | "debit_card" | "net_banking" | "digital_wallet";
+      paymentStatus?: "pending" | "processing" | "successful" | "failed" | "cancelled";
+      paymentAmount?: number;
+      idempotencyKey?: string;
+      simulatedOutcome?: "successful" | "failed" | "cancelled";
+    }
   ) => Promise<AudienceBooking>;
+  cancelBooking: (bookingId: string, reason?: string) => Promise<AudienceBooking>;
+  cancelEvent: (eventId: string, reason?: string) => Promise<PerformanceEvent>;
+  refreshNotifications: () => Promise<void>;
   toggleSaveEvent: (eventId: string) => void;
   createCampaign: (
     campaign: Omit<
@@ -510,6 +591,15 @@ interface StageStoreContextType {
       "id" | "currentAmount" | "linkedPerformancesCount" | "isDemonstration"
     >
   ) => Promise<void>;
+  updateCampaign: (
+    causeId: string,
+    payload: Partial<SocialCause> & { reason?: string }
+  ) => Promise<SocialCause>;
+  pauseCampaign: (causeId: string, reason?: string) => Promise<SocialCause>;
+  resumeCampaign: (causeId: string, reason?: string) => Promise<SocialCause>;
+  withdrawCampaign: (causeId: string, reason?: string) => Promise<SocialCause>;
+  refreshCauses: () => Promise<void>;
+  getCauseHistory: (causeId: string) => Promise<CauseChangeHistoryEntry[]>;
   markNotificationAsRead: (id: string) => void;
 }
 
@@ -545,6 +635,31 @@ export function StageStoreProvider({
   const [notifications, setNotifications] =
     useState<PlatformNotification[]>(INITIAL_NOTIFICATIONS);
   const [ledger, setLedger] = useState<LedgerEntry[]>(INITIAL_LEDGER);
+  const [myPasses, setMyPasses] = useState<DigitalPassItem[]>([]);
+  const [talentOpportunities, setTalentOpportunities] = useState<PerformanceEvent[]>([]);
+  const [myTalentApplications, setMyTalentApplications] = useState<TalentApplication[]>([]);
+
+  const refreshMyPasses = useCallback(async () => {
+    try {
+      const res = await api.getMyPasses();
+      if (res && Array.isArray(res)) {
+        setMyPasses(res);
+      }
+    } catch {
+      // Ignore
+    }
+  }, []);
+
+  const refreshNotifications = useCallback(async () => {
+    try {
+      const notifsData = await api.getNotifications();
+      if (notifsData && Array.isArray(notifsData)) {
+        setNotifications(notifsData);
+      }
+    } catch {
+      // Ignore
+    }
+  }, []);
 
   // Settings & Reminders state
   const [userSettings, setUserSettings] = useState<import("@/types").UserSettings | null>(null);
@@ -672,7 +787,10 @@ export function StageStoreProvider({
       if (typeof window !== "undefined" && localStorage.getItem("stage_auth_token")) {
         api.getUserSettings().then((s) => setUserSettings(s)).catch(() => {});
         api.getReminders().then((r) => r && setReminders(r.reminders)).catch(() => {});
+        api.getMyTalentApplications().then((data) => data && setMyTalentApplications(data)).catch(() => {});
+        refreshMyPasses();
       }
+      api.getTalentOpportunities().then((data) => data && setTalentOpportunities(data)).catch(() => {});
     } catch (err: unknown) {
       setIsOnline(false);
       const msg = err instanceof Error ? err.message : "Backend offline";
@@ -717,11 +835,14 @@ export function StageStoreProvider({
     }
   }, [refreshData]);
 
-  // Persist UI preferences in localStorage
+  // Persist UI preferences in localStorage and sync demo session token when demoMode is active
   const setRole = (newRole: RoleType) => {
     setRoleState(newRole);
     try {
       localStorage.setItem("stage_demo_role", newRole);
+      if (demoMode || (currentUser && currentUser.role !== newRole)) {
+        void demoLogin(newRole);
+      }
     } catch {
       // Ignore
     }
@@ -978,21 +1099,39 @@ export function StageStoreProvider({
   };
 
   // 3. Withdraw Request
-  const withdrawRequest = async (id: string): Promise<PerformanceRequest> => {
+  const withdrawRequest = async (id: string, reason?: string): Promise<PerformanceRequest> => {
     try {
-      const updated = await api.withdrawRequest(id);
+      const updated = await api.withdrawRequest(id, reason);
       setRequests((prev) => prev.map((r) => (r.id === id ? updated : r)));
+      setEvents((prev) =>
+        prev.map((e) =>
+          e.id === `evt-req-${id}`
+            ? {
+                ...e,
+                status: "cancelled",
+                seatStatus: "cancelled",
+                seats: { ...e.seats, available: 0, status: "sold_out" },
+              }
+            : e
+        )
+      );
+      refreshNotifications();
       return updated;
     } catch (err: unknown) {
+      if (err && typeof err === "object" && "status" in err) {
+        throw err;
+      }
       console.warn("Falling back to local withdraw request:", err);
-      let updatedObj: PerformanceRequest | null = null;
+      let updatedObj: PerformanceRequest = requests.find((r) => r.id === id)!;
       setRequests((prev) =>
         prev.map((r) => {
           if (r.id === id) {
             updatedObj = {
               ...r,
               status: "withdrawn",
-              reviewNote: "Withdrawn by performer.",
+              reviewNote: reason || "Withdrawn by performer.",
+              withdrawnAt: new Date().toISOString(),
+              withdrawalReason: reason || "Pitch formally withdrawn by performer.",
               updatedAt: new Date().toISOString(),
               statusHistory: [
                 ...(r.statusHistory || []),
@@ -1003,7 +1142,7 @@ export function StageStoreProvider({
                   toStatus: "withdrawn",
                   actorRole: "performer",
                   actorName: r.performerName,
-                  note: "Pitch formally withdrawn by performer.",
+                  note: reason || "Pitch formally withdrawn by performer.",
                 },
               ],
             };
@@ -1012,7 +1151,7 @@ export function StageStoreProvider({
           return r;
         })
       );
-      return updatedObj || (requests.find((r) => r.id === id) as PerformanceRequest);
+      return updatedObj;
     }
   };
 
@@ -1085,8 +1224,58 @@ export function StageStoreProvider({
         type: status === "returned" ? "request" : "approval",
       };
       setNotifications((prev) => [newNotif, ...prev]);
+
+      // If approved, refresh events to pick up auto-scheduled Model 2 event
+      if (status === "approved") {
+        try {
+          const freshEvents = await api.getEvents();
+          setEvents(freshEvents);
+        } catch {
+          // keep existing
+        }
+      }
     } catch (err: unknown) {
       console.warn("Falling back to local status update:", err);
+      const fallbackReq = requests.find((r) => r.id === id);
+      if (status === "approved" && fallbackReq) {
+        const autoModel2Event: PerformanceEvent = {
+          id: `evt-auto-${Date.now()}`,
+          title: fallbackReq.title,
+          artForm: (fallbackReq.artForm as Exclude<ArtCategory, "All">) || "Music",
+          subGenre: "Open Showcase",
+          date: fallbackReq.date || "2026-12-15",
+          time: fallbackReq.time || "7:00 PM",
+          dateTimeISO: new Date().toISOString(),
+          location: {
+            venueName: fallbackReq.venueName || "The Vault Amphitheater",
+            neighborhood: "Waterfront",
+            city: fallbackReq.preferredLocation || "Kolkata",
+            isIndoor: false,
+          },
+          seats: {
+            total: fallbackReq.expectedAudienceSize || 80,
+            available: fallbackReq.expectedAudienceSize || 80,
+            priceLabel: "Free RSVP",
+            status: "available",
+          },
+          performer: {
+            name: fallbackReq.performerName || "Stage Performer",
+            handle: fallbackReq.performerHandle || "@performer",
+            avatarUrl:
+              "https://images.unsplash.com/photo-1511671782779-c97d3d27a1d4?w=150&auto=format&fit=crop&q=80",
+            bio: "Emerging artist performing in open showcase.",
+          },
+          imageUrl:
+            "https://images.unsplash.com/photo-1514306191717-452ec28c7814?w=800&auto=format&fit=crop&q=80",
+          description: fallbackReq.description || "Open showcase presentation.",
+          eventModel: "model_2_open_talent",
+          ticketingType: "free_rsvp",
+          allocationSummary: "Free Entry · No Charge",
+          isDemonstration: false,
+          featured: false,
+        };
+        setEvents((prev) => [autoModel2Event, ...prev]);
+      }
       setRequests((prev) =>
         prev.map((r) =>
           r.id === id
@@ -1149,12 +1338,136 @@ export function StageStoreProvider({
     }
   };
 
+  // 6b. Create Event via API supporting 3 models
+  const createEvent = async (payload: any): Promise<PerformanceEvent> => {
+    try {
+      const newEvent = await api.createEvent(payload);
+      setEvents((prev) => [newEvent, ...prev]);
+      return newEvent;
+    } catch (err: unknown) {
+      console.warn("Falling back to local create event:", err);
+      const fallbackEvent: PerformanceEvent = {
+        id: `evt-${Date.now()}`,
+        title: payload.title,
+        performer: {
+          name: payload.performerName || "STAGE Performing Artist",
+          handle: payload.performerHandle || "@stage.artist",
+          avatarUrl: "https://images.unsplash.com/photo-1534528741775-53994a69daeb?w=160",
+          bio: "STAGE Verified Performing Artist",
+        },
+        artForm: payload.artForm,
+        subGenre: payload.subGenre || "Classical",
+        date: payload.date,
+        time: payload.time,
+        dateTimeISO: `${payload.date}T${payload.time}:00`,
+        location: {
+          venueName: payload.venueName || "The Vault Amphitheater",
+          neighborhood: "Waterfront Arts",
+          city: payload.city || "Kolkata",
+          isIndoor: true,
+        },
+        seats: {
+          total: payload.totalSeats || 100,
+          available: payload.totalSeats || 100,
+          priceLabel: payload.priceLabel || (payload.eventModel === "model_2_open_talent" ? "Free entry / RSVP required" : "₹450"),
+          status: "available",
+        },
+        imageUrl: payload.imageUrl || "https://images.unsplash.com/photo-1511192336575-5a79af67a629?w=900",
+        description: payload.description || "Live performance event on STAGE.",
+        linkedCause: payload.causeId ? {
+          id: payload.causeId,
+          name: payload.causeName || "Grassroots Initiative",
+          percentageContribution: payload.causePercentage ?? 70,
+        } : undefined,
+        isDemonstration: true,
+        eventModel: payload.eventModel,
+        ticketingType: payload.ticketingType,
+        allocationSummary: payload.eventModel === "model_1_commercial"
+          ? `Cause: ${payload.causePercentage ?? 70}% · Performer: ${payload.performerPercentage ?? 15}% · Venue: ${payload.venuePercentage ?? 15}%`
+          : payload.eventModel === "model_2_open_talent"
+          ? "Free Community Talent Showcase · No Platform Fee"
+          : "100% Direct Community Cause Support · No Deductions",
+        verificationTier: payload.verificationTier || "verified_ngo_led",
+      };
+      setEvents((prev) => [fallbackEvent, ...prev]);
+      return fallbackEvent;
+    }
+  };
+
+  // 6c. Make Voluntary Contribution via API
+  const makeVoluntaryContribution = async (
+    causeId: string,
+    amount: number,
+    donorName?: string,
+    donorEmail?: string,
+    eventId?: string,
+    paymentOptions?: {
+      paymentMethod?: "upi" | "credit_card" | "debit_card" | "net_banking" | "digital_wallet";
+      paymentAmount?: number;
+      idempotencyKey?: string;
+      simulatedOutcome?: "successful" | "failed" | "cancelled";
+    }
+  ): Promise<LedgerEntry> => {
+    try {
+      const entry = await api.makeVoluntaryContribution(causeId, {
+        amount,
+        donorName: donorName || "Rhea Sen",
+        donorEmail: donorEmail || "rhea.sen@example.com",
+        eventId,
+        ...paymentOptions,
+      });
+      setLedger((prev) => [entry, ...prev]);
+      setCauses((prev) =>
+        prev.map((c) =>
+          c.id === causeId ? { ...c, currentAmount: c.currentAmount + amount } : c
+        )
+      );
+      return entry;
+    } catch (err: unknown) {
+      console.warn("Falling back to local voluntary contribution:", err);
+      const targetCause = causes.find((c) => c.id === causeId) || causes[0];
+      const fallbackEntry: LedgerEntry = {
+        id: `vol-${Date.now()}`,
+        causeId: targetCause.id,
+        causeTitle: targetCause.title,
+        eventId: eventId || "direct-campaign",
+        eventTitle: "Voluntary Community Donation",
+        performerName: donorName || "Rhea Sen",
+        venueName: "Direct Impact Endowment",
+        date: new Date().toISOString().split("T")[0],
+        ticketsSold: 0,
+        grossProceeds: amount,
+        pledgedPercentage: 100,
+        impactAmount: amount,
+        currency: "₹",
+        verificationStatus: "verified",
+        contributionType: "voluntary_donation",
+      };
+      setLedger((prev) => [fallbackEntry, ...prev]);
+      setCauses((prev) =>
+        prev.map((c) =>
+          c.id === causeId ? { ...c, currentAmount: c.currentAmount + amount } : c
+        )
+      );
+      return fallbackEntry;
+    }
+  };
+
   // 7. Book Event via API
   const bookEvent = async (
     eventId: string,
     ticketCount: number,
     attendeeName: string,
-    attendeeEmail: string
+    attendeeEmail: string,
+    purchaserPhone?: string,
+    attendees?: Array<{ fullName: string; age: number }>,
+    paymentOptions?: {
+      paymentMethod?: "upi" | "credit_card" | "debit_card" | "net_banking" | "digital_wallet";
+      paymentStatus?: "pending" | "processing" | "successful" | "failed" | "cancelled";
+      paymentAmount?: number;
+      idempotencyKey?: string;
+      simulatedOutcome?: "successful" | "failed" | "cancelled";
+    }
   ): Promise<AudienceBooking> => {
     try {
       const booking = await api.createBooking({
@@ -1162,6 +1475,9 @@ export function StageStoreProvider({
         ticketCount,
         attendeeName,
         attendeeEmail,
+        purchaserPhone,
+        attendees,
+        ...paymentOptions,
       });
 
       setBookings((prev) => [booking, ...prev]);
@@ -1204,6 +1520,9 @@ export function StageStoreProvider({
 
       return booking;
     } catch (err: unknown) {
+      if (err && typeof err === "object" && "status" in err) {
+        throw err;
+      }
       console.warn("Falling back to local booking:", err);
       const event = events.find((e) => e.id === eventId) || events[0];
       const match = event.seats.priceLabel.match(/\d[\d,]*/);
@@ -1266,6 +1585,65 @@ export function StageStoreProvider({
     }
   };
 
+  // 7b. Cancel Booking via API
+  const cancelBooking = async (
+    bookingId: string,
+    reason?: string
+  ): Promise<AudienceBooking> => {
+    const updated = await api.cancelBooking(bookingId, reason);
+    setBookings((prev) => prev.map((b) => (b.id === bookingId ? updated : b)));
+    if (updated.eventId) {
+      setEvents((prev) =>
+        prev.map((e) => {
+          if (e.id === updated.eventId && e.status !== "cancelled") {
+            const restoredAvail = e.seats.available + (updated.ticketCount || 1);
+            return {
+              ...e,
+              seats: {
+                ...e.seats,
+                available: restoredAvail,
+                status: restoredAvail > 5 ? "available" : "limited",
+              },
+            };
+          }
+          return e;
+        })
+      );
+    }
+    // Refresh passes and backend notifications without synthetic injections
+    refreshMyPasses();
+    refreshNotifications();
+    return updated;
+  };
+
+  // 7c. Cancel Event via API
+  const cancelEvent = async (
+    eventId: string,
+    reason?: string
+  ): Promise<PerformanceEvent> => {
+    const updated = await api.cancelEvent(eventId, reason);
+    setEvents((prev) => prev.map((e) => (e.id === eventId ? updated : e)));
+    // Synchronize local bookings state to reflect cancellation cascade
+    setBookings((prev) =>
+      prev.map((b) => {
+        if (b.eventId === eventId) {
+          return {
+            ...b,
+            status: "cancelled",
+            cancellationReason: `Showcase cancelled by organiser: ${reason || "Cancelled by organiser"}`,
+            refundStatus: b.totalPaid > 0 ? "completed" : "not_applicable",
+            refundAmount: b.totalPaid > 0 ? b.totalPaid : 0,
+          };
+        }
+        return b;
+      })
+    );
+    // Refresh backend data for passes and notifications without synthetic injections
+    refreshMyPasses();
+    refreshNotifications();
+    return updated;
+  };
+
   // 8. Create Campaign via API
   const createCampaign = async (
     campaignData: Omit<
@@ -1287,6 +1665,113 @@ export function StageStoreProvider({
       };
       setCauses((prev) => [fallbackCause, ...prev]);
     }
+  };
+
+  // 8b. Update Campaign via API
+  const updateCampaign = async (
+    causeId: string,
+    payload: Partial<SocialCause> & { reason?: string }
+  ): Promise<SocialCause> => {
+    const updated = await api.updateCause(causeId, payload);
+    setCauses((prev) => prev.map((c) => (c.id === causeId ? updated : c)));
+    return updated;
+  };
+
+  // 8c. Pause Campaign via API
+  const pauseCampaign = async (
+    causeId: string,
+    reason?: string
+  ): Promise<SocialCause> => {
+    const updated = await api.pauseCause(causeId, reason);
+    setCauses((prev) => prev.map((c) => (c.id === causeId ? updated : c)));
+    refreshNotifications();
+    return updated;
+  };
+
+  // 8d. Resume Campaign via API
+  const resumeCampaign = async (
+    causeId: string,
+    reason?: string
+  ): Promise<SocialCause> => {
+    const updated = await api.resumeCause(causeId, reason);
+    setCauses((prev) => prev.map((c) => (c.id === causeId ? updated : c)));
+    refreshNotifications();
+    return updated;
+  };
+
+  // 8e. Withdraw Campaign via API
+  const withdrawCampaign = async (
+    causeId: string,
+    reason?: string
+  ): Promise<SocialCause> => {
+    const updated = await api.withdrawCause(causeId, reason);
+    setCauses((prev) => prev.map((c) => (c.id === causeId ? updated : c)));
+    refreshNotifications();
+    return updated;
+  };
+
+  // 8f. Refresh Causes
+  const refreshCauses = async (): Promise<void> => {
+    try {
+      const causesData = await api.getCauses();
+      if (causesData && causesData.length > 0) setCauses(causesData);
+    } catch (err) {
+      console.warn("Failed to refresh causes:", err);
+    }
+  };
+
+  // 8g. Get Cause History
+  const getCauseHistory = async (causeId: string): Promise<CauseChangeHistoryEntry[]> => {
+    return await api.getCauseHistory(causeId);
+  };
+
+  // 9a. Refresh Talent Opportunities
+  const refreshTalentOpportunities = async (): Promise<void> => {
+    try {
+      const data = await api.getTalentOpportunities();
+      if (data) setTalentOpportunities(data);
+    } catch (err) {
+      console.warn("Failed to refresh talent opportunities:", err);
+    }
+  };
+
+  // 9b. Refresh My Talent Applications
+  const refreshMyTalentApplications = async (): Promise<void> => {
+    try {
+      const data = await api.getMyTalentApplications();
+      if (data) setMyTalentApplications(data);
+    } catch (err) {
+      console.warn("Failed to refresh my talent applications:", err);
+    }
+  };
+
+  // 9c. Apply to Talent Opportunity
+  const applyToTalentOpportunity = async (
+    eventId: string,
+    payload: {
+      artForm: string;
+      sampleWorkUrl?: string;
+      statement?: string;
+      technicalRequirements?: string;
+    }
+  ): Promise<TalentApplication> => {
+    const app = await api.applyToTalentOpportunity(eventId, payload);
+    setMyTalentApplications((prev) => [app, ...prev.filter((a) => a.id !== app.id)]);
+    refreshNotifications();
+    return app;
+  };
+
+  // 9d. Withdraw Talent Application
+  const withdrawTalentApplication = async (
+    applicationId: string,
+    reason?: string
+  ): Promise<TalentApplication> => {
+    const updated = await api.withdrawTalentApplication(applicationId, reason);
+    setMyTalentApplications((prev) =>
+      prev.map((a) => (a.id === applicationId ? updated : a))
+    );
+    refreshNotifications();
+    return updated;
   };
 
   const markNotificationAsRead = markNotificationRead;
@@ -1319,18 +1804,37 @@ export function StageStoreProvider({
         causes,
         notifications,
         ledger,
+        myPasses,
+        refreshMyPasses,
         createPerformanceRequest,
         updateRequest,
         withdrawRequest,
         resubmitRequest,
         updateRequestStatus,
         addVenue,
+        createEvent,
+        makeVoluntaryContribution,
         bookEvent,
+        cancelBooking,
+        cancelEvent,
         toggleSaveEvent,
         createCampaign,
+        updateCampaign,
+        pauseCampaign,
+        resumeCampaign,
+        withdrawCampaign,
+        refreshCauses,
+        getCauseHistory,
+        talentOpportunities,
+        myTalentApplications,
+        refreshTalentOpportunities,
+        refreshMyTalentApplications,
+        applyToTalentOpportunity,
+        withdrawTalentApplication,
         markNotificationRead,
         markNotificationAsRead,
         markAllNotificationsRead,
+        refreshNotifications,
         userSettings,
         updateUserSettings,
         reminders,

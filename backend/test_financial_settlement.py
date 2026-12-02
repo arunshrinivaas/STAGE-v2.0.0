@@ -1,7 +1,19 @@
 """Test suite for Deterministic Financial Settlement & Immutable Transaction Ledger."""
+import atexit
+import os
+import shutil
+import tempfile
 import unittest
 import secrets
 from decimal import Decimal
+
+_fd, _tmp_db = tempfile.mkstemp(prefix="stage_test_fin_", suffix=".db")
+os.close(_fd)
+_src_db = os.path.join(os.path.dirname(os.path.abspath(__file__)), "stage.db")
+shutil.copyfile(_src_db, _tmp_db)
+os.environ["DATABASE_PATH"] = _tmp_db
+atexit.register(lambda: os.path.exists(_tmp_db) and os.remove(_tmp_db))
+
 from fastapi.testclient import TestClient
 from app.main import app
 from app.database import get_db
@@ -38,11 +50,13 @@ class TestFinancialSettlement(unittest.TestCase):
         for gross in gross_amounts:
             alloc = calculate_exact_allocation(gross)
             perf = Decimal(alloc["performer_share"])
+            venue = Decimal(alloc["venue_share"])
             cause = Decimal(alloc["cause_share"])
             fee = Decimal(alloc["platform_fee"])
 
-            # Mathematical exactness: Sum must equal gross down to the cent
-            self.assertEqual(perf + cause + fee, gross)
+            # Mathematical exactness: Sum must equal net distributable gross down to the cent
+            self.assertEqual(perf + venue + cause + fee, gross)
+            self.assertEqual(fee, Decimal("0.00"))
             self.assertTrue(alloc["reconciled"])
 
     def test_settlement_lifecycle_and_idempotency(self):
@@ -103,20 +117,28 @@ class TestFinancialSettlement(unittest.TestCase):
             self.assertTrue(data["reconciled"])
 
     def test_preview_allocation_api_and_disclaimer(self):
-        """Test POST /api/settlements/calculate-preview returns exact allocation and simulation notice."""
+        """Test POST /api/settlements/calculate-preview returns exact 70/15/15 net allocation and simulation notice."""
         res = self.client.post(
             "/api/settlements/calculate-preview",
-            json={"gross_amount": 1000.0, "performer_pct": 70.0, "cause_pct": 20.0, "platform_pct": 10.0},
+            json={
+                "gross_amount": 1000.0,
+                "refunds_and_deductions": 100.0,
+                "cause_pct": 70.0,
+                "performer_pct": 15.0,
+                "venue_pct": 15.0,
+                "platform_pct": 0.0,
+            },
         )
         self.assertEqual(res.status_code, 200)
         data = res.json()
         self.assertEqual(data["status"], "success")
         self.assertIn("Simulated", data["disclaimer"])
         alloc = data["allocation"]
-        self.assertEqual(alloc["performer_share"], "700.00")
-        self.assertEqual(alloc["cause_share"], "200.00")
-        self.assertEqual(alloc["platform_fee"], "100.00")
+        self.assertEqual(alloc["net_distributable_amount"], "900.00")
+        self.assertEqual(alloc["cause_share"], "630.00")
+        self.assertEqual(alloc["performer_share"], "135.00")
+        self.assertEqual(alloc["venue_share"], "135.00")
+        self.assertEqual(alloc["platform_fee"], "0.00")
 
 if __name__ == "__main__":
     unittest.main()
-

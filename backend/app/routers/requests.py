@@ -10,9 +10,12 @@ from app.schemas.request import (
     PerformanceRequestStatusUpdate,
     PerformanceRequestResponse,
     RequestStatusHistoryEntry,
+    PitchWithdrawRequest,
 )
 from app.services.outbox import record_outbox_event
 from app.services.auth import require_role
+from app.services.event_metadata import embed_event_metadata
+from app.services.change_history import record_event_modification
 
 router = APIRouter(prefix="/api/requests", tags=["Performance Requests"])
 
@@ -62,6 +65,8 @@ def row_to_request(r) -> PerformanceRequestResponse:
         notes=r["notes"] if "notes" in keys and r["notes"] else "",
         updatedAt=str(r["updated_at"]) if "updated_at" in keys and r["updated_at"] else None,
         statusHistory=history,
+        withdrawnAt=str(r["withdrawn_at"]) if "withdrawn_at" in keys and r["withdrawn_at"] else None,
+        withdrawalReason=r["withdrawal_reason"] if "withdrawal_reason" in keys and r["withdrawal_reason"] else None,
     )
 
 def _check_pitch_ownership(req, current_user: dict, conn) -> bool:
@@ -84,19 +89,21 @@ def _check_pitch_ownership(req, current_user: dict, conn) -> bool:
 
 def _check_venue_host_authority(req, current_user: dict, conn) -> bool:
     """Verify that current_user has host authority to approve/return/decline the pitch."""
-    if current_user.get("role") == "admin":
+    if current_user.get("role") in ("admin", "organiser"):
         return True
     user_id = current_user.get("id")
-    if user_id in ("dev-provider", "demo-provider", "usr-heritage"):
+    if user_id in ("dev-provider", "demo-provider"):
         return True
     if req["venue_id"]:
         cursor = conn.cursor()
-        cursor.execute("SELECT host_name FROM stage_venues WHERE id = ?;", (req["venue_id"],))
+        cursor.execute("SELECT host_name, provider_id FROM stage_venues WHERE id = ?;", (req["venue_id"],))
         venue = cursor.fetchone()
         if venue:
-            user_name = current_user.get("name", "").strip().lower()
+            venue_keys = set(venue.keys()) if hasattr(venue, "keys") else ()
+            if "provider_id" in venue_keys and venue["provider_id"] and venue["provider_id"] == user_id:
+                return True
             host_name = (venue["host_name"] or "").strip().lower()
-            if user_name and host_name and (user_name in host_name or host_name in user_name):
+            if user_id == "usr-heritage" and host_name == "heritage arts trust":
                 return True
     return False
 
@@ -189,6 +196,20 @@ def create_request(
                 detail="A performance request for this title, venue, and date is already active.",
             )
 
+        # 3. Reject submission if venue is unpublished
+        if payload.venueId:
+            cursor.execute("SELECT id, name, is_published, status FROM stage_venues WHERE id = ?;", (payload.venueId,))
+            v_chk = cursor.fetchone()
+            if v_chk:
+                v_keys = set(v_chk.keys()) if hasattr(v_chk, "keys") else ()
+                is_pub = v_chk["is_published"] if "is_published" in v_keys else 1
+                v_stat = v_chk["status"] if "status" in v_keys else "published"
+                if is_pub == 0 or v_stat == "unpublished":
+                    raise HTTPException(
+                        status_code=400,
+                        detail=f"Cannot submit pitch: Venue '{v_chk['name']}' is currently unpublished and not accepting new pitches."
+                    )
+
         initial_history = [
             {
                 "timestamp": now_iso,
@@ -234,11 +255,29 @@ def create_request(
         ))
 
         # Push notification for Stage Provider
-        notif_id = f"notif-{int(time.time() * 1000)}"
-        cursor.execute("""
-        INSERT INTO notifications (id, role, title, message, timestamp, read, type)
-        VALUES (?, 'provider', 'New Incoming Performance Pitch', ?, 'Just now', 0, 'request');
-        """, (notif_id, f"{performer_name} submitted a request for '{payload.title}'."))
+        target_provider_id = None
+        if payload.venueId:
+            cursor.execute("SELECT provider_id FROM stage_venues WHERE id = ?;", (payload.venueId,))
+            pv_row = cursor.fetchone()
+            if pv_row and pv_row["provider_id"]:
+                target_provider_id = pv_row["provider_id"]
+
+        if target_provider_id:
+            notif_id = f"notif-req-{int(time.time() * 1000)}"
+            dedup = f"request.created:{target_provider_id}:{req_id}"
+            cursor.execute("""
+            INSERT OR IGNORE INTO notifications (
+                id, role, recipient_id, title, message, timestamp, read, type,
+                source_entity_id, source_entity_type, dedup_key, created_at
+            ) VALUES (?, 'provider', ?, 'New Incoming Performance Pitch', ?, 'Just now', 0, 'request', ?, 'request', ?, ?);
+            """, (
+                notif_id,
+                target_provider_id,
+                f"{performer_name} submitted a request for '{payload.title}'.",
+                req_id,
+                dedup,
+                now_iso
+            ))
 
         # Record outbox event
         record_outbox_event(
@@ -339,11 +378,18 @@ def update_request(
             })
 
             # Notify venue provider
-            notif_id = f"notif-{int(time.time() * 1000)}"
-            cursor.execute("""
-            INSERT INTO notifications (id, role, title, message, timestamp, read, type)
-            VALUES (?, 'provider', 'Pitch Altered — Review Required', ?, 'Just now', 0, 'request');
-            """, (notif_id, f"{req['performer_name']} edited key terms for '{new_title}'. Re-approval required."))
+            target_prov_id = None
+            if new_venue_id:
+                cursor.execute("SELECT provider_id FROM stage_venues WHERE id = ?;", (new_venue_id,))
+                v_row = cursor.fetchone()
+                if v_row and v_row["provider_id"]:
+                    target_prov_id = v_row["provider_id"]
+            if target_prov_id:
+                notif_id = f"notif-{int(time.time() * 1000)}"
+                cursor.execute("""
+                INSERT OR IGNORE INTO notifications (id, role, recipient_id, title, message, timestamp, read, type, dedup_key)
+                VALUES (?, 'provider', ?, 'Pitch Altered — Review Required', ?, 'Just now', 0, 'request', ?);
+                """, (notif_id, target_prov_id, f"{req['performer_name']} edited key terms for '{new_title}'. Re-approval required.", f"request.status_changed:{target_prov_id}:{request_id}"))
         else:
             history.append({
                 "timestamp": now_iso,
@@ -411,7 +457,8 @@ def update_request(
 @router.post("/{request_id}/withdraw", response_model=PerformanceRequestResponse)
 def withdraw_request(
     request_id: str,
-    current_user: dict = Depends(require_role(["performer"])),
+    payload: Optional[PitchWithdrawRequest] = None,
+    current_user: dict = Depends(require_role(["performer", "admin"])),
 ):
     now_iso = datetime.utcnow().strftime("%Y-%m-%d %H:%M:%S")
 
@@ -433,6 +480,8 @@ def withdraw_request(
         if current_status == "withdrawn":
             raise HTTPException(status_code=400, detail="Pitch is already withdrawn.")
 
+        reason = payload.reason if payload and payload.reason else "Pitch formally withdrawn by performer."
+
         history = []
         if "status_history" in req.keys() and req["status_history"]:
             try:
@@ -445,25 +494,87 @@ def withdraw_request(
             "action": "withdrawn",
             "fromStatus": current_status,
             "toStatus": "withdrawn",
-            "actorRole": "performer",
+            "actorRole": "performer" if current_user.get("role") != "admin" else "admin",
             "actorName": req["performer_name"],
-            "note": "Pitch formally withdrawn by performer.",
+            "note": reason,
         })
 
-        review_note = "Withdrawn by performer."
+        review_note = f"Withdrawn by performer: {reason}"
 
         cursor.execute("""
         UPDATE performance_requests
-        SET status = 'withdrawn', review_note = ?, updated_at = ?, status_history = ?
+        SET status = 'withdrawn', review_note = ?, updated_at = ?, status_history = ?,
+            withdrawn_at = ?, withdrawal_reason = ?
         WHERE id = ?;
-        """, (review_note, now_iso, json.dumps(history), request_id))
+        """, (review_note, now_iso, json.dumps(history), now_iso, reason, request_id))
 
-        # Push notification for Stage Provider
-        notif_id = f"notif-{int(time.time() * 1000)}"
-        cursor.execute("""
-        INSERT INTO notifications (id, role, title, message, timestamp, read, type)
-        VALUES (?, 'provider', 'Performance Pitch Withdrawn', ?, 'Just now', 0, 'request');
-        """, (notif_id, f"{req['performer_name']} has withdrawn the pitch for '{req['title']}'."))
+        # Synchronize associated Model 2 Open Talent Event
+        evt_id = f"evt-req-{req['id']}"
+        cursor.execute("SELECT * FROM events WHERE id = ?;", (evt_id,))
+        m2_ev = cursor.fetchone()
+        if m2_ev and m2_ev["status"] != "cancelled":
+            cursor.execute("""
+            UPDATE events
+            SET status = 'cancelled', seat_status = 'cancelled', available_seats = 0
+            WHERE id = ?;
+            """, (evt_id,))
+
+            record_event_modification(
+                conn=conn,
+                event_id=evt_id,
+                actor_id=current_user.get("id"),
+                actor_name=req["performer_name"],
+                actor_role="performer",
+                changed_fields=["status", "seat_status", "available_seats"],
+                previous_values={
+                    "status": m2_ev["status"],
+                    "seat_status": m2_ev["seat_status"],
+                    "available_seats": m2_ev["available_seats"],
+                },
+                new_values={
+                    "status": "cancelled",
+                    "seat_status": "cancelled",
+                    "available_seats": 0,
+                },
+                reason=f"Associated pitch '{req['title']}' was withdrawn by performer.",
+            )
+
+        # Targeted Notification to Venue Provider
+        if req["venue_id"]:
+            cursor.execute("SELECT provider_id FROM stage_venues WHERE id = ?;", (req["venue_id"],))
+            v_host = cursor.fetchone()
+            if v_host and v_host["provider_id"]:
+                cursor.execute("SELECT id FROM users WHERE id = ?;", (v_host["provider_id"],))
+                if cursor.fetchone():
+                    notif_id = f"notif-withdrawn-{int(time.time() * 1000)}"
+                    cursor.execute("""
+                    INSERT OR IGNORE INTO notifications (id, role, recipient_id, title, message, timestamp, read, type, created_at, dedup_key)
+                    VALUES (?, 'provider', ?, 'Performance Pitch Withdrawn', ?, 'Just now', 0, 'request', ?, ?);
+                    """, (
+                        notif_id,
+                        v_host["provider_id"],
+                        f"{req['performer_name']} has withdrawn the pitch for '{req['title']}'.",
+                        now_iso,
+                        f"request.withdrawn:{v_host['provider_id']}:{request_id}",
+                    ))
+
+        # Targeted Notification to Organiser (if event has organiser_id)
+        if m2_ev:
+            m2_keys = set(m2_ev.keys()) if hasattr(m2_ev, "keys") else ()
+            if "organiser_id" in m2_keys and m2_ev["organiser_id"]:
+                cursor.execute("SELECT id FROM users WHERE id = ?;", (m2_ev["organiser_id"],))
+                if cursor.fetchone():
+                    notif_org_id = f"notif-org-withdrawn-{int(time.time() * 1000)}"
+                    cursor.execute("""
+                    INSERT OR IGNORE INTO notifications (id, role, recipient_id, title, message, timestamp, read, type, created_at, dedup_key)
+                    VALUES (?, 'organiser', ?, 'Scheduled Showcase Withdrawn', ?, 'Just now', 0, 'alert', ?, ?);
+                    """, (
+                        notif_org_id,
+                        m2_ev["organiser_id"],
+                        f"Showcase for pitch '{req['title']}' was withdrawn by performer.",
+                        now_iso,
+                        f"request.withdrawn:{m2_ev['organiser_id']}:{request_id}",
+                    ))
 
         # Record outbox event
         record_outbox_event(
@@ -479,6 +590,8 @@ def withdraw_request(
                 "venue_name": req["venue_name"],
                 "status": "withdrawn",
                 "action": "withdrawn",
+                "reason": reason,
+                "timestamp": now_iso,
             },
         )
 
@@ -540,11 +653,18 @@ def resubmit_request(
         """, (review_note, now_iso, json.dumps(history), request_id))
 
         # Push notification for Stage Provider
-        notif_id = f"notif-{int(time.time() * 1000)}"
-        cursor.execute("""
-        INSERT INTO notifications (id, role, title, message, timestamp, read, type)
-        VALUES (?, 'provider', 'Pitch Resubmitted for Review', ?, 'Just now', 0, 'request');
-        """, (notif_id, f"{req['performer_name']} resubmitted '{req['title']}' after addressing feedback."))
+        target_prov_id = None
+        if req["venue_id"]:
+            cursor.execute("SELECT provider_id FROM stage_venues WHERE id = ?;", (req["venue_id"],))
+            v_row = cursor.fetchone()
+            if v_row and v_row["provider_id"]:
+                target_prov_id = v_row["provider_id"]
+        if target_prov_id:
+            notif_id = f"notif-{int(time.time() * 1000)}"
+            cursor.execute("""
+            INSERT OR IGNORE INTO notifications (id, role, recipient_id, title, message, timestamp, read, type, dedup_key)
+            VALUES (?, 'provider', ?, 'Pitch Resubmitted for Review', ?, 'Just now', 0, 'request', ?);
+            """, (notif_id, target_prov_id, f"{req['performer_name']} resubmitted '{req['title']}' after addressing feedback.", f"request.status_changed:{target_prov_id}:{request_id}"))
 
         # Record outbox event
         record_outbox_event(
@@ -571,7 +691,7 @@ def resubmit_request(
 def update_request_status(
     request_id: str,
     payload: PerformanceRequestStatusUpdate,
-    current_user: dict = Depends(require_role(["provider"])),
+    current_user: dict = Depends(require_role(["provider", "admin", "organiser"])),
 ):
     now_iso = datetime.utcnow().strftime("%Y-%m-%d %H:%M:%S")
 
@@ -632,6 +752,60 @@ def update_request_status(
             title = "Stage Request Approved!"
             message = f"{venue_display} approved '{req['title']}'."
             notif_type = "approval"
+
+            # Auto-schedule Model 2 Open Talent Event on STAGE
+            evt_id = f"evt-req-{req['id']}"
+            cursor.execute("SELECT id FROM events WHERE id = ?;", (evt_id,))
+            if not cursor.fetchone():
+                cursor.execute("PRAGMA table_info(events);")
+                ev_cols = [c["name"] for c in cursor.fetchall()]
+                has_disc = "event_model" in ev_cols and "ticketing_type" in ev_cols
+                total_seats = req["expected_audience_size"] or 80
+                price_label = "Free entry / RSVP required"
+                img = "https://images.unsplash.com/photo-1514525253161-7a46d19cd819?w=900"
+                m2_desc = embed_event_metadata(
+                    req["description"] or "Open talent community showcase.",
+                    {"event_model": "model_2_open_talent", "ticketing_type": "free_rsvp"},
+                )
+
+                if has_disc:
+                    cursor.execute("""
+                    INSERT INTO events (
+                        id, title, performer_id, performer_name, performer_handle,
+                        performer_avatar_url, performer_bio, art_form, sub_genre,
+                        date, time, date_time_iso, venue_id, venue_name,
+                        neighborhood, city, is_indoor, total_seats, available_seats,
+                        price_label, seat_status, image_url, description,
+                        featured, is_demonstration, event_model, ticketing_type
+                    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'available', ?, ?, 0, 1, 'model_2_open_talent', 'free_rsvp');
+                    """, (
+                        evt_id, req["title"], req["performer_id"], req["performer_name"], req["performer_handle"],
+                        "https://images.unsplash.com/photo-1534528741775-53994a69daeb?w=160",
+                        "Emerging performing artist approved for live open talent showcase.",
+                        req["art_form"], "Showcase", req["date"], req["time"],
+                        "2026-12-15T19:00:00", req["venue_id"], req["venue_name"],
+                        "Heritage Enclave", "Kolkata", 1, total_seats, total_seats,
+                        price_label, img, m2_desc
+                    ))
+                else:
+                    cursor.execute("""
+                    INSERT INTO events (
+                        id, title, performer_id, performer_name, performer_handle,
+                        performer_avatar_url, performer_bio, art_form, sub_genre,
+                        date, time, date_time_iso, venue_id, venue_name,
+                        neighborhood, city, is_indoor, total_seats, available_seats,
+                        price_label, seat_status, image_url, description,
+                        featured, is_demonstration
+                    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'available', ?, ?, 0, 1);
+                    """, (
+                        evt_id, req["title"], req["performer_id"], req["performer_name"], req["performer_handle"],
+                        "https://images.unsplash.com/photo-1534528741775-53994a69daeb?w=160",
+                        "Emerging performing artist approved for live open talent showcase.",
+                        req["art_form"], "Showcase", req["date"], req["time"],
+                        "2026-12-15T19:00:00", req["venue_id"], req["venue_name"],
+                        "Heritage Enclave", "Kolkata", 1, total_seats, total_seats,
+                        price_label, img, m2_desc
+                    ))
         elif payload.status == "returned":
             title = "Pitch Changes Requested"
             message = f"{venue_display} requested revisions for '{req['title']}': {review_note}"
@@ -641,10 +815,22 @@ def update_request_status(
             message = f"{venue_display} marked '{req['title']}' as {payload.status}."
             notif_type = "approval"
 
+        dedup_status = f"request.status:{req['performer_id']}:{request_id}:{payload.status}"
         cursor.execute("""
-        INSERT INTO notifications (id, role, title, message, timestamp, read, type)
-        VALUES (?, 'performer', ?, ?, 'Just now', 0, ?);
-        """, (notif_id, title, message, notif_type))
+        INSERT OR IGNORE INTO notifications (
+            id, role, recipient_id, title, message, timestamp, read, type,
+            source_entity_id, source_entity_type, dedup_key, created_at
+        ) VALUES (?, 'performer', ?, ?, ?, 'Just now', 0, ?, ?, 'request', ?, ?);
+        """, (
+            notif_id,
+            req["performer_id"],
+            title,
+            message,
+            notif_type,
+            request_id,
+            dedup_status,
+            now_iso
+        ))
 
         # Record transactional outbox event
         record_outbox_event(

@@ -165,6 +165,11 @@ export function Footer() {
               <li>
                 <span className="text-[#646059]">Privacy & Transparency</span>
               </li>
+              <li>
+                <a href="/help" className="text-[#E68A68] hover:text-white transition-colors font-medium">
+                  Help & FAQ Centre →
+                </a>
+              </li>
             </ul>
           </div>
         </div>

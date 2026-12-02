@@ -1,6 +1,7 @@
 import json
 from app.database import get_db
 from app.services.auth import hash_password
+from app.schemas.event import assert_valid_event_discriminators
 
 def seed_database():
     with get_db() as conn:
@@ -280,7 +281,9 @@ def seed_database():
                 "Instruments for Riverbank Classrooms",
                 30.0,
                 1,
-                1
+                1,
+                "model_1_commercial",
+                "paid_pass"
             ),
             (
                 "evt-02",
@@ -310,7 +313,9 @@ def seed_database():
                 "Preserving Delta Folk & Classical Traditions",
                 25.0,
                 1,
-                1
+                1,
+                "model_1_commercial",
+                "paid_pass"
             ),
             (
                 "evt-03",
@@ -340,7 +345,9 @@ def seed_database():
                 "Shelter Stories: Creative Therapy for Youth",
                 40.0,
                 0,
-                1
+                1,
+                "model_1_commercial",
+                "paid_pass"
             ),
             (
                 "evt-04",
@@ -370,7 +377,9 @@ def seed_database():
                 "Shelter Stories: Creative Therapy for Youth",
                 100.0,
                 0,
-                1
+                1,
+                "model_2_open_talent",
+                "free_rsvp"
             ),
             (
                 "evt-05",
@@ -400,7 +409,9 @@ def seed_database():
                 "Green Stages: Low-Carbon Public Art",
                 50.0,
                 0,
-                1
+                1,
+                "model_3_cause_driven",
+                "open_walkin"
             ),
             (
                 "evt-06",
@@ -430,19 +441,46 @@ def seed_database():
                 "Instruments for Riverbank Classrooms",
                 20.0,
                 0,
-                1
+                1,
+                "model_1_commercial",
+                "paid_pass"
             ),
         ]
-        cursor.executemany("""
-        INSERT OR IGNORE INTO events (
-            id, title, performer_id, performer_name, performer_handle,
-            performer_avatar_url, performer_bio, art_form, sub_genre,
-            date, time, date_time_iso, venue_id, venue_name,
-            neighborhood, city, is_indoor, total_seats, available_seats,
-            price_label, seat_status, image_url, description,
-            cause_id, cause_name, cause_percentage, featured, is_demonstration
-        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?);
-        """, events)
+
+        # Verify that all 6 curated events conform strictly to the canonical matrix
+        for e in events:
+            assert_valid_event_discriminators(e[-2], e[-1])
+
+        # Inspect if table events has event_model and ticketing_type columns (post-migration)
+        cursor.execute("PRAGMA table_info(events);")
+        event_columns = [col["name"] for col in cursor.fetchall()]
+        has_discriminator_columns = "event_model" in event_columns and "ticketing_type" in event_columns
+
+        if has_discriminator_columns:
+            cursor.executemany("""
+            INSERT OR IGNORE INTO events (
+                id, title, performer_id, performer_name, performer_handle,
+                performer_avatar_url, performer_bio, art_form, sub_genre,
+                date, time, date_time_iso, venue_id, venue_name,
+                neighborhood, city, is_indoor, total_seats, available_seats,
+                price_label, seat_status, image_url, description,
+                cause_id, cause_name, cause_percentage, featured, is_demonstration,
+                event_model, ticketing_type
+            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?);
+            """, events)
+        else:
+            # Transitional compatibility: before database migration Slice 1B executes,
+            # events table in SQLite lacks event_model and ticketing_type columns.
+            cursor.executemany("""
+            INSERT OR IGNORE INTO events (
+                id, title, performer_id, performer_name, performer_handle,
+                performer_avatar_url, performer_bio, art_form, sub_genre,
+                date, time, date_time_iso, venue_id, venue_name,
+                neighborhood, city, is_indoor, total_seats, available_seats,
+                price_label, seat_status, image_url, description,
+                cause_id, cause_name, cause_percentage, featured, is_demonstration
+            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?);
+            """, [e[:-2] for e in events])
 
         # 6. Performance Requests
         requests = [
@@ -620,4 +658,3 @@ def seed_database():
             id, role, title, message, timestamp, read, type
         ) VALUES (?, ?, ?, ?, ?, ?, ?);
         """, notifications)
-

@@ -325,6 +325,27 @@ def run_all_tests():
     }
 
     with get_db() as conn:
+        cursor = conn.cursor()
+        cursor.execute(
+            "INSERT OR IGNORE INTO users (id, name, email, role, password_hash, bio) VALUES ('usr-idem-prov', 'Idem Host', 'idem@stage.test', 'provider', 'hash', 'test');"
+        )
+        cursor.execute(
+            """
+            INSERT OR IGNORE INTO stage_venues (
+                id, name, venue_type, address, neighborhood, city,
+                seated_capacity, standing_capacity, formatted_capacity,
+                suitable_categories, amenities, availability_notice,
+                host_name, host_role, host_policy, image_url,
+                provider_id, is_published, status
+            ) VALUES (
+                'venue-idem-001', 'Heritage Lotus Auditorium', 'Auditorium', '10 Lotus Rd', 'Park Street', 'Kolkata',
+                100, 150, '100 seated / 150 standing',
+                '["Music"]', '["Acoustics"]', 'Open',
+                'Idem Host', 'Host', 'Standard', 'https://example.com/v.jpg',
+                'usr-idem-prov', 1, 'published'
+            );
+            """
+        )
         # First processing
         res1 = process_notification_event(conn, notif_event)
         assert res1 is True
@@ -358,6 +379,27 @@ def run_all_tests():
     }
 
     with get_db() as conn:
+        cursor = conn.cursor()
+        cursor.execute(
+            "INSERT OR IGNORE INTO users (id, name, email, role, password_hash, bio) VALUES ('usr-idem-prov', 'Idem Host', 'idem@stage.test', 'provider', 'hash', 'test');"
+        )
+        cursor.execute(
+            """
+            INSERT OR IGNORE INTO stage_venues (
+                id, name, venue_type, address, neighborhood, city,
+                seated_capacity, standing_capacity, formatted_capacity,
+                suitable_categories, amenities, availability_notice,
+                host_name, host_role, host_policy, image_url,
+                provider_id, is_published, status
+            ) VALUES (
+                'venue-idem-001', 'Heritage Lotus Auditorium', 'Auditorium', '10 Lotus Rd', 'Park Street', 'Kolkata',
+                100, 150, '100 seated / 150 standing',
+                '["Music"]', '["Acoustics"]', 'Open',
+                'Idem Host', 'Host', 'Standard', 'https://example.com/v.jpg',
+                'usr-idem-prov', 1, 'published'
+            );
+            """
+        )
         # First processing
         res1 = process_analytics_event(conn, analytics_event)
         assert res1 is True
@@ -472,28 +514,30 @@ def run_all_tests():
     print("  ✓ Background publisher and consumers started and stopped cleanly without resource leaks.")
 
     # -------------------------------------------------------------------------
-    # Test 13: Event Observability Endpoint GET /api/events/stats
+    # Test 13: Event Observability Endpoints (Admin-authenticated)
     # -------------------------------------------------------------------------
-    print("\n[TEST 13] Observability Endpoint GET /api/events/stats...")
-    stats_resp = client.get("/api/events/stats")
-    assert stats_resp.status_code == 200, f"Expected 200, got {stats_resp.status_code}"
-    stats_data = stats_resp.json()
-
-    for key in ["status", "kafka_connected", "broker", "topic", "outbox", "consumers"]:
-        assert key in stats_data, f"Missing telemetry key '{key}' in stats response"
-
-    outbox_m = stats_data["outbox"]
+    print("\n[TEST 13] Observability Endpoints GET /api/events/outbox/stats & /consumers/stats...")
+    from app.services.auth import create_user_session
+    with get_db() as conn:
+        conn.execute(
+            "INSERT OR IGNORE INTO users (id, name, email, role, password_hash, bio) VALUES ('usr-k-admin', 'Kafka Admin', 'kadmin@stage.test', 'admin', 'hash', 'test');"
+        )
+    admin_tok = create_user_session("usr-k-admin", "admin")
+    outbox_resp = client.get("/api/events/outbox/stats", headers={"Authorization": f"Bearer {admin_tok}"})
+    assert outbox_resp.status_code == 200, f"Expected 200, got {outbox_resp.status_code}"
+    outbox_m = outbox_resp.json()
     for field in ["pending_count", "published_count", "failed_count", "total_count"]:
         assert field in outbox_m, f"Missing outbox metric '{field}'"
 
-    consumer_m = stats_data["consumers"]
-    for field in ["notifications_processed", "analytics_processed", "total_processed"]:
-        assert field in consumer_m, f"Missing consumer metric '{field}'"
+    cons_resp = client.get("/api/events/consumers/stats", headers={"Authorization": f"Bearer {admin_tok}"})
+    assert cons_resp.status_code == 200, f"Expected 200, got {cons_resp.status_code}"
+    cons_data = cons_resp.json()
+    for key in ["status", "kafka_connected", "broker", "topic", "consumer_groups"]:
+        assert key in cons_data, f"Missing telemetry key '{key}' in consumers stats response"
 
-    # Security check: verify no secrets or connection URLs in stats
-    stats_str = json.dumps(stats_data)
+    stats_str = json.dumps({"outbox": outbox_m, "consumers": cons_data})
     assert "password" not in stats_str.lower()
-    print(f"  ✓ Stats endpoint verified: outbox total={outbox_m['total_count']}, published={outbox_m['published_count']}, pending={outbox_m['pending_count']}.")
+    print(f"  ✓ Stats endpoints verified: outbox total={outbox_m['total_count']}, published={outbox_m['published_count']}, pending={outbox_m['pending_count']}.")
 
     # -------------------------------------------------------------------------
     # Test 14: Real Local Kafka Smoke Test
@@ -527,4 +571,3 @@ def run_all_tests():
 
 if __name__ == "__main__":
     run_all_tests()
-

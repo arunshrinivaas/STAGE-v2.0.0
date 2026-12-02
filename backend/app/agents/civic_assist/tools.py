@@ -77,7 +77,7 @@ def classify_venue(venue_type: str, is_public_space: Optional[bool] = None) -> D
         Structured venue classification, primary jurisdiction, and regulatory tier.
     """
     vt_lower = venue_type.lower()
-    
+
     if any(k in vt_lower for k in ["heritage", "amphitheatre", "historic", "monument"]):
         category = "public_heritage_amphitheatre"
         label = "Public Heritage Amphitheatre / Civic Monument"
@@ -120,7 +120,7 @@ def retrieve_permission_guidelines(jurisdiction_category: str) -> Dict[str, Any]
     """
     norm_key = jurisdiction_category.lower().replace(" ", "_").replace("-", "_")
     guideline = CURATED_GUIDELINES.get(norm_key)
-    
+
     if not guideline:
         # Fallback to closest match
         if "park" in norm_key or "public" in norm_key:
@@ -248,7 +248,7 @@ Details of Proposed Performance:
 4. Audio & Technical Specifications: {sound_details}
 5. Community Impact: Linked with the STAGE cultural and social empowerment platform
 
-We assure the administration that all performances will conclude strictly before local curfew hours, adhere to statutory noise level limitations, and preserve the cleanliness and decorum of the premises. A designated volunteer safety team will oversee guest management and cleanliness.
+We intend to conclude performances in accordance with locally verified curfew hours and applicable sound-level limits, and to preserve the cleanliness and decorum of the premises. Note: Applicable municipal permissions, curfews, and sound rules require independent verification by the organiser/applicant.
 
 We kindly request your formal consideration and issuance of the requisite permissions or venue clearance.
 
@@ -270,4 +270,3 @@ STAGE Community Platform
         "draft_body": letter_text.strip(),
         "submission_disclaimer": "This document is a preparatory draft generated for user editing. STAGE never submits applications automatically.",
     }
-

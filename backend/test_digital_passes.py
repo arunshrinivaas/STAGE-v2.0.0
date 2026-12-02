@@ -1,6 +1,18 @@
 """Test suite for Digital Pass, Cryptographic QR Verification, and Concurrency Check-in."""
+import atexit
+import os
+import shutil
+import tempfile
 import unittest
 import secrets
+
+_fd, _tmp_db = tempfile.mkstemp(prefix="stage_test_passes_", suffix=".db")
+os.close(_fd)
+_src_db = os.path.join(os.path.dirname(os.path.abspath(__file__)), "stage.db")
+shutil.copyfile(_src_db, _tmp_db)
+os.environ["DATABASE_PATH"] = _tmp_db
+atexit.register(lambda: os.path.exists(_tmp_db) and os.remove(_tmp_db))
+
 from fastapi.testclient import TestClient
 from app.main import app
 from app.database import get_db

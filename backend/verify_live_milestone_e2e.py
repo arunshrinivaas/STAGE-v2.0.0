@@ -188,17 +188,20 @@ def main():
     print("\n[STEP 7] Financial Settlement & Immutable Ledger Reconciliation...")
     preview_payload = {
         "gross_amount": 1000.0,
-        "performer_pct": 70.0,
-        "cause_pct": 20.0,
-        "platform_pct": 10.0,
+        "refunds_and_deductions": 0.0,
+        "cause_pct": 70.0,
+        "performer_pct": 15.0,
+        "venue_pct": 15.0,
+        "platform_pct": 0.0,
     }
     status, prev_res = make_request("POST", "/api/settlements/calculate-preview", preview_payload)
     assert status == 200 and prev_res["status"] == "success"
     alloc = prev_res["allocation"]
-    assert alloc["performer_share"] == "700.00"
-    assert alloc["cause_share"] == "200.00"
-    assert alloc["platform_fee"] == "100.00"
-    print(f"  ✓ Allocation preview verified: Gross ₹1000.00 -> Performer ₹{alloc['performer_share']} | Cause ₹{alloc['cause_share']} | Fee ₹{alloc['platform_fee']}")
+    assert alloc["cause_share"] == "700.00"
+    assert alloc["performer_share"] == "150.00"
+    assert alloc["venue_share"] == "150.00"
+    assert alloc["platform_fee"] == "0.00"
+    print(f"  ✓ Allocation preview verified: Gross ₹1000.00 -> Cause ₹{alloc['cause_share']} | Performer ₹{alloc['performer_share']} | Venue ₹{alloc['venue_share']} | Fee ₹{alloc['platform_fee']}")
 
     # Check existing settlements list
     status, st_list = make_request("GET", "/api/settlements", token=tokens["organiser"])

@@ -61,6 +61,45 @@ class PerformanceRequestStatusUpdate(BaseModel):
     class Config:
         populate_by_name = True
 
+class PitchWithdrawRequest(BaseModel):
+    reason: Optional[str] = None
+
+class TalentApplicationCreate(BaseModel):
+    artForm: str = Field(..., alias="artForm")
+    sampleWorkUrl: Optional[str] = Field(None, alias="sampleWorkUrl")
+    statement: Optional[str] = None
+    technicalRequirements: Optional[str] = Field(None, alias="technicalRequirements")
+
+    class Config:
+        populate_by_name = True
+
+class TalentApplicationWithdrawRequest(BaseModel):
+    reason: Optional[str] = None
+
+class TalentApplicationStatusUpdate(BaseModel):
+    status: str
+    reason: Optional[str] = None
+
+class TalentApplicationResponse(BaseModel):
+    id: str
+    eventId: str = Field(..., alias="eventId")
+    eventTitle: Optional[str] = Field(None, alias="eventTitle")
+    performerId: str = Field(..., alias="performerId")
+    performerName: str = Field(..., alias="performerName")
+    performerHandle: Optional[str] = Field(None, alias="performerHandle")
+    artForm: str = Field(..., alias="artForm")
+    sampleWorkUrl: Optional[str] = Field(None, alias="sampleWorkUrl")
+    statement: Optional[str] = None
+    technicalRequirements: Optional[str] = Field(None, alias="technicalRequirements")
+    status: str
+    statusReason: Optional[str] = Field(None, alias="statusReason")
+    appliedAt: str = Field(..., alias="appliedAt")
+    updatedAt: Optional[str] = Field(None, alias="updatedAt")
+    withdrawnAt: Optional[str] = Field(None, alias="withdrawnAt")
+
+    class Config:
+        populate_by_name = True
+
 class PerformanceRequestResponse(BaseModel):
     id: str
     performerId: str
@@ -85,6 +124,8 @@ class PerformanceRequestResponse(BaseModel):
     notes: Optional[str] = ""
     updatedAt: Optional[str] = None
     statusHistory: List[RequestStatusHistoryEntry] = []
+    withdrawnAt: Optional[str] = Field(None, alias="withdrawnAt")
+    withdrawalReason: Optional[str] = Field(None, alias="withdrawalReason")
 
     class Config:
         populate_by_name = True

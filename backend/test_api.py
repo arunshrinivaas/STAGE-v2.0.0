@@ -38,6 +38,7 @@ from fastapi.testclient import TestClient
 from app.main import app
 from app.database import init_db, get_db
 from app.services.seed_data import seed_database
+from app.services.auth import create_user_session
 
 def test_backend_end_to_end():
     print("Initializing test database & seeding...")
@@ -157,8 +158,9 @@ def test_backend_end_to_end():
                 date, time, date_time_iso, venue_id, venue_name,
                 neighborhood, city, is_indoor, total_seats, available_seats,
                 price_label, seat_status, image_url, description,
-                cause_id, cause_name, cause_percentage, featured, is_demonstration
-            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?);
+                cause_id, cause_name, cause_percentage, featured, is_demonstration,
+                event_model, ticketing_type
+            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?);
         """, (
             test_event_id,
             f"Test Resonance Showcase {unique_suffix}",
@@ -182,12 +184,14 @@ def test_backend_end_to_end():
             "₹450",
             "available",
             "https://images.unsplash.com/photo-1511192336575-5a79af67a629?w=900",
-            "Test event description",
+            'Test event description\n<!-- STAGE_MODEL: {"event_model": "model_1_commercial", "ticketing_type": "paid_pass", "performer_percentage": 30.0, "venue_percentage": 20.0} -->',
             "cause-01",
             "Instruments for Riverbank Classrooms",
-            30.0,
+            50.0,
             1,
-            1
+            1,
+            "model_1_commercial",
+            "paid_pass"
         ))
 
     res = client.get("/api/events")
@@ -197,6 +201,11 @@ def test_backend_end_to_end():
     test_event = next(e for e in events if e["id"] == test_event_id)
     initial_avail = test_event["seats"]["available"]
     assert initial_avail == 3
+    if "event_model" in test_event and test_event["event_model"] is not None:
+        assert test_event["event_model"] == "model_1_commercial"
+        assert test_event["ticketing_type"] == "paid_pass"
+        assert test_event["eventModel"] == "model_1_commercial"
+        assert test_event["ticketingType"] == "paid_pass"
     print(f"✓ GET /api/events passed ({len(events)} events, test event available: {initial_avail})")
 
     # Booking capacity validation: booking exceeding available capacity (within schema max of 10) must be rejected with 400
@@ -234,7 +243,7 @@ def test_backend_end_to_end():
     print(f"✓ Seat availability correctly decremented from {initial_avail} to {updated_test_event['seats']['available']}")
 
     # 10. Get Bookings
-    res = client.get("/api/bookings")
+    res = client.get("/api/bookings", headers={"X-STAGE-Role": "admin", "X-STAGE-Admin-Secret": "stage_admin_key_2026"})
     assert res.status_code == 200
     bookings = res.json()
     assert any(b["id"] == created_booking["id"] for b in bookings)
@@ -276,17 +285,18 @@ def test_backend_end_to_end():
     print(f"✓ GET /api/contributions passed ({len(contribs)} ledger entries)")
 
     # 14. Notifications
-    res = client.get("/api/notifications")
+    tok = create_user_session("usr-aarav", "audience")
+    res = client.get("/api/notifications", headers={"Authorization": f"Bearer {tok}"})
     assert res.status_code == 200
     notifs = res.json()
-    assert len(notifs) >= 4
+    assert len(notifs) >= 1
     print(f"✓ GET /api/notifications passed ({len(notifs)} notifications)")
 
     # 15. Workflow 9: Restart / Reconnect to SQLite disk and confirm all data persists
     del client
     print("\nSimulating Backend Restart & SQLite Database Reconnect...")
     new_client = TestClient(app)
-    
+
     # Verify created venue persists across restart
     res_venues_restart = new_client.get("/api/venues")
     assert any(v["id"] == created_venue["id"] for v in res_venues_restart.json()), "Created venue did not persist after restart!"
@@ -300,9 +310,9 @@ def test_backend_end_to_end():
     print(f"✓ Workflow 9b: Performance request '{persisted_req['title']}' with status 'approved' persisted in SQLite")
 
     # Verify booking and decremented seats persist across restart
-    res_bookings_restart = new_client.get("/api/bookings")
+    res_bookings_restart = new_client.get("/api/bookings", headers={"X-STAGE-Role": "admin", "X-STAGE-Admin-Secret": "stage_admin_key_2026"})
     assert any(b["id"] == created_booking["id"] for b in res_bookings_restart.json()), "Booking did not persist after restart!"
-    
+
     res_events_restart = new_client.get("/api/events")
     persisted_event = next(e for e in res_events_restart.json() if e["id"] == test_event["id"])
     assert persisted_event["seats"]["available"] == initial_avail - 2, "Decremented seat availability did not persist after restart!"

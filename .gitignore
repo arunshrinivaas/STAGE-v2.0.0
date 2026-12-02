@@ -2,30 +2,72 @@
 .env
 .env.*
 !.env.example
+!**/.env.example
+*.pem
+*.key
+*.p12
+*.pfx
+*.crt
+credentials.json
+*service-account*.json
 
 # Python
 .venv/
+venv/
 __pycache__/
 *.py[cod]
+*$py.class
+*.egg-info/
 .pytest_cache/
+.mypy_cache/
+.ruff_cache/
+dist/
+build/
 
-# Node
+# Node & Next.js
 node_modules/
 .next/
+.next*/
 out/
+.turbo/
+*.tsbuildinfo
 
-# Databases and runtime data
+# Playwright & QA reports
+test-results/
+playwright-report/
+blob-report/
+playwright/.cache/
+
+# SQLite databases, WAL/SHM, and backups
 *.db
-*.sqlite
-*.sqlite3
 *.db-journal
+*.db-wal
+*.db-shm
+*.db.bak*
+*.sqlite
+*.sqlite-wal
+*.sqlite-shm
+*.sqlite3
+*.sqlite3-wal
+*.sqlite3-shm
+*.bak
+
+# ChromaDB & vector store runtime data
 backend/data/chroma_db/
+**/chroma_db/
+
+# Redis & Kafka local runtime data
+dump.rdb
+appendonlydir/
+kafka-logs/
+kraft-combined-logs/
 
 # Model caches
 .cache/
 huggingface/
 models/
 
-# Logs and temporary files
+# Logs and OS temporary files
 *.log
 .DS_Store
+Thumbs.db

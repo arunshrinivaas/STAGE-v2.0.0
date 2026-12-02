@@ -42,7 +42,7 @@ def create_user_session(
 ) -> str:
     token = f"stg_tok_{secrets.token_urlsafe(32)}"
     expires_at = (datetime.utcnow() + timedelta(days=expires_in_days)).strftime("%Y-%m-%d %H:%M:%S")
-    
+
     if conn is not None:
         cursor = conn.cursor()
         cursor.execute("""
@@ -77,6 +77,7 @@ def get_user_by_token(token: str) -> Optional[Dict[str, Any]]:
             "name": row["name"],
             "email": row["email"],
             "role": row["role"],
+            "session_role": row["session_role"],
             "avatarUrl": row["avatar_url"],
             "bio": row["bio"],
             "createdAt": str(row["created_at"]),
@@ -126,7 +127,7 @@ def require_role(allowed_roles: List[str]):
                     status_code=401,
                     detail="Invalid or expired session token. Please re-authenticate.",
                 )
-            user_role = user.get("role")
+            user_role = user.get("session_role") or user.get("role")
             if user_role not in allowed_roles and user_role != "admin":
                 raise HTTPException(
                     status_code=403,
@@ -161,3 +162,47 @@ def require_role(allowed_roles: List[str]):
         )
 
     return _role_checker
+
+
+def get_current_user(
+    authorization: Optional[str] = Header(None),
+    x_stage_role: Optional[str] = Header(None, alias="X-STAGE-Role"),
+    x_stage_admin_secret: Optional[str] = Header(None, alias="X-STAGE-Admin-Secret"),
+) -> Dict[str, Any]:
+    """Dependency extracting the authenticated user dictionary strictly from Bearer token or authorized dev header."""
+    # 1. Bearer Token Authentication
+    if authorization:
+        if not authorization.startswith("Bearer "):
+            raise HTTPException(
+                status_code=401,
+                detail="Authentication required. Please provide a valid Bearer token."
+            )
+        token = authorization[7:].strip()
+        user = get_user_by_token(token)
+        if not user:
+            raise HTTPException(
+                status_code=401,
+                detail="Session expired or invalid token."
+            )
+        return user
+
+    # 2. Explicit Role Header (Development / Testing)
+    if x_stage_role:
+        if x_stage_role == "admin":
+            if not x_stage_admin_secret or not secrets.compare_digest(x_stage_admin_secret, ADMIN_DEV_SECRET):
+                raise HTTPException(
+                    status_code=403,
+                    detail="Forbidden: Admin access via header requires valid X-STAGE-Admin-Secret.",
+                )
+        return {
+            "id": f"dev-{x_stage_role}",
+            "name": f"Dev {x_stage_role.title()}",
+            "email": f"{x_stage_role}@stage.live",
+            "role": x_stage_role,
+        }
+
+    # 3. Missing credentials -> Fail closed
+    raise HTTPException(
+        status_code=401,
+        detail="Authentication required. Please provide a valid Bearer token."
+    )

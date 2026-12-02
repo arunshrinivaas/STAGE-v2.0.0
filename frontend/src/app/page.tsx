@@ -12,13 +12,20 @@ import {
   ReservationModal,
   ModalPayload,
 } from "@/components/ui/ReservationModal";
-import { SettingsModal } from "@/components/settings/SettingsModal";
+import { SettingsModal, SettingsTab } from "@/components/settings/SettingsModal";
 import { MOCK_PERFORMANCES, MOCK_VENUES, MOCK_CAUSES } from "@/data/mockData";
 import { PerformanceEvent, StageVenue, SocialCause } from "@/types";
+import { useStageStore } from "@/context/StageStoreContext";
 
 export default function DiscoverPage() {
+  const { events, venues, causes } = useStageStore();
   const [modalPayload, setModalPayload] = useState<ModalPayload>(null);
   const [isSettingsOpen, setIsSettingsOpen] = useState(false);
+  const [settingsTab, setSettingsTab] = useState<SettingsTab>("account");
+
+  const displayEvents = events && events.length > 0 ? events : MOCK_PERFORMANCES;
+  const displayVenues = venues && venues.length > 0 ? venues : MOCK_VENUES;
+  const displayCauses = causes && causes.length > 0 ? causes : MOCK_CAUSES;
 
   const scrollToSection = (id: string) => {
     const el = document.getElementById(id);
@@ -42,7 +49,12 @@ export default function DiscoverPage() {
   return (
     <div id="discover" className="min-h-screen flex flex-col bg-[#FAFAF7] text-[#191817]">
       {/* Navigation */}
-      <Navbar onOpenSettings={() => setIsSettingsOpen(true)} />
+      <Navbar
+        onOpenSettings={(tab) => {
+          if (tab) setSettingsTab(tab as SettingsTab);
+          setIsSettingsOpen(true);
+        }}
+      />
 
       {/* Main Content Sections */}
       <main className="flex-1">
@@ -50,24 +62,24 @@ export default function DiscoverPage() {
         <HeroSection
           onExploreEvents={() => scrollToSection("performances")}
           onFindStage={() => scrollToSection("stages")}
-          onSelectSpotlight={() => handleSelectEvent(MOCK_PERFORMANCES[0])}
+          onSelectSpotlight={() => handleSelectEvent(displayEvents[0])}
         />
 
         {/* 2. Featured Performances */}
         <FeaturedPerformances
-          events={MOCK_PERFORMANCES}
+          events={displayEvents}
           onSelectEvent={handleSelectEvent}
         />
 
         {/* 3. Find Your Stage */}
         <FindYourStage
-          venues={MOCK_VENUES}
+          venues={displayVenues}
           onRequestVenue={handleRequestVenue}
         />
 
         {/* 4. Causes That Matter */}
         <CausesSection
-          causes={MOCK_CAUSES}
+          causes={displayCauses}
           onSelectCause={handleSelectCause}
         />
 
@@ -88,6 +100,7 @@ export default function DiscoverPage() {
       <SettingsModal
         isOpen={isSettingsOpen}
         onClose={() => setIsSettingsOpen(false)}
+        initialTab={settingsTab}
       />
     </div>
   );

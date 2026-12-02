@@ -13,7 +13,13 @@ import {
   TicketIcon,
   HeartIcon,
   ShieldCheckIcon,
+  AlertCircleIcon,
+  CheckCircleIcon,
+  CopyIcon,
+  PlusIcon,
+  HelpCircleIcon,
 } from "@/components/ui/Icons";
+import { HelpFaqSection } from "@/components/help/HelpFaqSection";
 import { Badge } from "@/components/ui/Badge";
 import { useStageStore } from "@/context/StageStoreContext";
 import { api } from "@/services/api";
@@ -32,18 +38,25 @@ import {
 interface SettingsModalProps {
   isOpen: boolean;
   onClose: () => void;
+  initialTab?: SettingsTab;
 }
 
-type SettingsTab =
+export type SettingsTab =
   | "account"
   | "appearance"
   | "notifications"
   | "privacy"
   | "ai"
   | "calendar"
-  | "diagnostics";
+  | "devices"
+  | "diagnostics"
+  | "help";
 
-export function SettingsModal({ isOpen, onClose }: SettingsModalProps) {
+export function SettingsModal({
+  isOpen,
+  onClose,
+  initialTab = "account",
+}: SettingsModalProps) {
   const {
     currentUser,
     logout,
@@ -53,7 +66,13 @@ export function SettingsModal({ isOpen, onClose }: SettingsModalProps) {
     refreshReminders,
   } = useStageStore();
 
-  const [activeTab, setActiveTab] = useState<SettingsTab>("account");
+  const [activeTab, setActiveTab] = useState<SettingsTab>(initialTab);
+
+  useEffect(() => {
+    if (isOpen && initialTab) {
+      setActiveTab(initialTab);
+    }
+  }, [isOpen, initialTab]);
   const [mounted, setMounted] = useState(false);
   const [isSaving, setIsSaving] = useState(false);
   const [saveSuccess, setSaveSuccess] = useState(false);
@@ -154,6 +173,99 @@ export function SettingsModal({ isOpen, onClose }: SettingsModalProps) {
     }
   };
 
+  // UCG Connected Devices State
+  const [ucgDevices, setUcgDevices] = useState<any[]>([]);
+  const [ucgLoading, setUcgLoading] = useState(false);
+  const [pairingData, setPairingData] = useState<{
+    pairing_code: string;
+    expires_at: string;
+    expires_in_seconds: number;
+    instruction: string;
+  } | null>(null);
+  const [isPairing, setIsPairing] = useState(false);
+  const [copiedCode, setCopiedCode] = useState(false);
+  const [ucgAuditList, setUcgAuditList] = useState<any[]>([]);
+  const [syncBookingCode, setSyncBookingCode] = useState("BK-2026-001");
+  const [syncPreview, setSyncPreview] = useState<any | null>(null);
+  const [isPreviewingSync, setIsPreviewingSync] = useState(false);
+  const [isExecutingSync, setIsExecutingSync] = useState(false);
+  const [syncExecutionResult, setSyncExecutionResult] = useState<any | null>(null);
+  const [syncError, setSyncError] = useState<string | null>(null);
+
+  const refreshUcgDevices = async () => {
+    setUcgLoading(true);
+    try {
+      const [devs, audit] = await Promise.all([
+        api.getUcgDevices().catch(() => []),
+        api.getUcgAuditLedger(20).catch(() => []),
+      ]);
+      setUcgDevices(devs);
+      setUcgAuditList(audit);
+    } catch (e: any) {
+      console.error("Failed to load UCG devices:", e);
+    } finally {
+      setUcgLoading(false);
+    }
+  };
+
+  const handleGeneratePairingCode = async () => {
+    setIsPairing(true);
+    try {
+      const data = await api.requestDevicePairing(
+        `${currentUser?.name || "User"}'s Mac`,
+        "darwin"
+      );
+      setPairingData(data);
+    } catch (e: any) {
+      setStatusMessage(e.message || "Failed to generate pairing code.");
+    } finally {
+      setIsPairing(false);
+    }
+  };
+
+  const handleRevokeDevice = async (deviceId: string) => {
+    if (!confirm("Are you sure you want to revoke authorization for this device?")) return;
+    try {
+      await api.revokeUcgDevice(deviceId);
+      await refreshUcgDevices();
+    } catch (e: any) {
+      setStatusMessage(e.message || "Failed to revoke device.");
+    }
+  };
+
+  const handlePreviewSync = async (code: string) => {
+    setIsPreviewingSync(true);
+    setSyncError(null);
+    setSyncExecutionResult(null);
+    try {
+      const prev = await api.previewBookingSync(code.trim());
+      setSyncPreview(prev);
+    } catch (e: any) {
+      setSyncError(e.message || "Failed to generate booking sync preview.");
+    } finally {
+      setIsPreviewingSync(false);
+    }
+  };
+
+  const handleExecuteSync = async () => {
+    if (!syncPreview) return;
+    setIsExecutingSync(true);
+    setSyncError(null);
+    try {
+      const idempotencyKey = `sync-${syncPreview.booking_code}-${Date.now()}`;
+      const res = await api.executeBookingSync(
+        syncPreview.approval_token,
+        idempotencyKey
+      );
+      setSyncExecutionResult(res);
+      await refreshUcgDevices();
+    } catch (e: any) {
+      setSyncError(e.message || "Failed to execute booking sync.");
+    } finally {
+      setIsExecutingSync(false);
+    }
+  };
+
   useEffect(() => {
     if (userSettings) {
       setTheme(userSettings.theme);
@@ -184,6 +296,7 @@ export function SettingsModal({ isOpen, onClose }: SettingsModalProps) {
       detectDeviceCapabilities().then(setDeviceCaps);
       api.getUserReminders().then(setDetailedReminders).catch(() => {});
       refreshSystemDiagnostics();
+      refreshUcgDevices();
     }
   }, [isOpen, refreshReminders]);
 
@@ -361,7 +474,9 @@ export function SettingsModal({ isOpen, onClose }: SettingsModalProps) {
               { id: "privacy", label: "Privacy & Security", icon: TicketIcon },
               { id: "ai", label: "AI Preferences", icon: SparklesIcon },
               { id: "calendar", label: "Calendar & Reminders", icon: CalendarIcon },
+              { id: "devices", label: "Connected Devices", icon: BuildingIcon },
               { id: "diagnostics", label: "System Diagnostics", icon: ShieldCheckIcon },
+              { id: "help", label: "Help & FAQ Centre", icon: HelpCircleIcon },
             ].map((tab) => {
               const Icon = tab.icon;
               const isActive = activeTab === tab.id;
@@ -1134,6 +1249,367 @@ export function SettingsModal({ isOpen, onClose }: SettingsModalProps) {
                 </div>
               </div>
             )}
+
+            {/* TAB 8: CONNECTED DEVICES (UCG & LOCAL PRODUCTIVITY) */}
+            {activeTab === "devices" && (
+              <div className="space-y-6">
+                <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+                  <div>
+                    <h3 className="font-editorial text-lg font-bold mb-1">
+                      Connected Devices & Local Productivity (UCG)
+                    </h3>
+                    <p className="text-xs text-[#6B665E]">
+                      Connect your local workstation daemon to allow STAGE AI agents to securely sync confirmed bookings to Apple Calendar, Reminders, and Notes.
+                    </p>
+                  </div>
+                  <button
+                    type="button"
+                    onClick={handleGeneratePairingCode}
+                    disabled={isPairing}
+                    className="inline-flex items-center gap-1.5 px-4 py-2 rounded-xl bg-[#191817] text-white text-xs font-semibold hover:bg-[#C85A32] transition-colors shrink-0 shadow-xs"
+                  >
+                    <PlusIcon size={14} />
+                    <span>{isPairing ? "Generating..." : "Pair New Device"}</span>
+                  </button>
+                </div>
+
+                {/* Pairing Code Display Drawer */}
+                {pairingData && (
+                  <div className="p-4 rounded-2xl bg-[#FFF8F5] border border-[#F2D4C8] space-y-3">
+                    <div className="flex items-center justify-between">
+                      <div className="flex items-center gap-2">
+                        <Badge variant="terracotta">Pairing Active</Badge>
+                        <span className="text-xs text-[#6B665E]">
+                          Expires in {pairingData.expires_in_seconds}s
+                        </span>
+                      </div>
+                      <button
+                        type="button"
+                        onClick={() => setPairingData(null)}
+                        className="text-xs text-[#8E897F] hover:text-[#191817]"
+                      >
+                        Dismiss
+                      </button>
+                    </div>
+                    <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4 bg-white p-3.5 rounded-xl border border-[#F2D4C8]">
+                      <div>
+                        <div className="text-[10px] text-[#8E897F] uppercase tracking-wider font-semibold">
+                          One-Time Device Pairing Code
+                        </div>
+                        <div className="text-2xl font-mono font-bold tracking-widest text-[#C85A32] mt-0.5">
+                          {pairingData.pairing_code}
+                        </div>
+                      </div>
+                      <div className="flex-1 sm:max-w-md">
+                        <div className="text-[10px] text-[#8E897F] font-semibold mb-1">
+                          Run in Terminal:
+                        </div>
+                        <div className="flex items-center gap-2 bg-[#F4F2EC] px-3 py-1.5 rounded-lg border border-[#E8E5DC] font-mono text-xs text-[#191817]">
+                          <span className="truncate flex-1">
+                            python3 -m daemon.stage_daemon --pair {pairingData.pairing_code}
+                          </span>
+                          <button
+                            type="button"
+                            onClick={() => {
+                              navigator.clipboard.writeText(
+                                `python3 -m daemon.stage_daemon --pair ${pairingData.pairing_code}`
+                              );
+                              setCopiedCode(true);
+                              setTimeout(() => setCopiedCode(false), 2000);
+                            }}
+                            className="text-[#6B665E] hover:text-[#C85A32] shrink-0"
+                            title="Copy command"
+                          >
+                            {copiedCode ? <CheckIcon size={14} className="text-[#2D6638]" /> : <CopyIcon size={14} />}
+                          </button>
+                        </div>
+                      </div>
+                    </div>
+                  </div>
+                )}
+
+                {/* Registered Devices List */}
+                <div className="space-y-3">
+                  <div className="text-xs font-semibold uppercase tracking-wider text-[#8E897F]">
+                    Registered Workstations ({ucgDevices.length})
+                  </div>
+
+                  {ucgLoading && ucgDevices.length === 0 ? (
+                    <div className="p-6 text-center text-xs text-[#8E897F] bg-white rounded-2xl border border-[#E8E5DC]">
+                      Loading connected devices...
+                    </div>
+                  ) : ucgDevices.length === 0 ? (
+                    <div className="p-6 text-center bg-white rounded-2xl border border-[#E8E5DC] space-y-2">
+                      <p className="text-sm font-semibold text-[#191817]">No paired devices found</p>
+                      <p className="text-xs text-[#6B665E] max-w-sm mx-auto">
+                        Click "Pair New Device" above and start the STAGE local daemon on your workstation to enable native calendar, reminders, and notes automation.
+                      </p>
+                    </div>
+                  ) : (
+                    <div className="grid grid-cols-1 gap-3">
+                      {ucgDevices.map((dev: any) => (
+                        <div
+                          key={dev.id}
+                          className="p-4 rounded-2xl bg-white border border-[#E8E5DC] shadow-xs space-y-3"
+                        >
+                          <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2">
+                            <div className="flex items-center gap-2.5">
+                              <span
+                                className={`w-2.5 h-2.5 rounded-full shrink-0 ${
+                                  dev.is_connected ? "bg-[#2D6638] animate-pulse" : "bg-[#8E897F]"
+                                }`}
+                              />
+                              <div>
+                                <div className="font-semibold text-sm text-[#191817] flex items-center gap-2">
+                                  <span>{dev.device_name}</span>
+                                  <Badge variant={dev.is_connected ? "status" : "default"}>
+                                    {dev.is_connected ? "Connected" : "Offline"}
+                                  </Badge>
+                                </div>
+                                <div className="text-[11px] text-[#8E897F] mt-0.5">
+                                  ID: {dev.id} • Registered {new Date(dev.created_at).toLocaleDateString()}
+                                </div>
+                              </div>
+                            </div>
+                            <button
+                              type="button"
+                              onClick={() => handleRevokeDevice(dev.id)}
+                              className="text-xs text-[#A8382A] hover:underline font-medium self-start sm:self-center"
+                            >
+                              Revoke Authorization
+                            </button>
+                          </div>
+
+                          {/* Technical Telemetry Badges */}
+                          <div className="flex flex-wrap gap-1.5 text-[11px]">
+                            <span className="px-2 py-0.5 rounded-md bg-[#F4F2EC] text-[#6B665E] font-mono">
+                              Platform: {dev.platform === "darwin" ? "macOS" : dev.platform}
+                            </span>
+                            {dev.os_version && (
+                              <span className="px-2 py-0.5 rounded-md bg-[#F4F2EC] text-[#6B665E] font-mono">
+                                OS: {dev.os_version}
+                              </span>
+                            )}
+                            {dev.architecture && (
+                              <span className="px-2 py-0.5 rounded-md bg-[#F4F2EC] text-[#6B665E] font-mono">
+                                Arch: {dev.architecture}
+                              </span>
+                            )}
+                            <span className="px-2 py-0.5 rounded-md bg-[#F4F2EC] text-[#6B665E] font-mono">
+                              Daemon: v{dev.daemon_version || "2.0.0"}
+                            </span>
+                          </div>
+
+                          {/* Adapter Capabilities List */}
+                          <div className="p-3 bg-[#F4F2EC]/60 rounded-xl border border-[#E8E5DC] text-xs space-y-1.5">
+                            <div className="text-[10px] font-semibold text-[#8E897F] uppercase tracking-wider">
+                              Adapter Health & Scopes
+                            </div>
+                            <div className="grid grid-cols-1 sm:grid-cols-2 gap-2 text-[11px]">
+                              <div className="flex items-center gap-1.5 text-[#191817]">
+                                <CheckCircleIcon size={14} className="text-[#2D6638] shrink-0" />
+                                <span><b>Filesystem:</b> Scoped ~/STAGE_Workspace (Read-only)</span>
+                              </div>
+                              <div className="flex items-center gap-1.5 text-[#191817]">
+                                <CheckCircleIcon size={14} className="text-[#2D6638] shrink-0" />
+                                <span><b>Apple Calendar:</b> Events Sync (Requires Approval)</span>
+                              </div>
+                              <div className="flex items-center gap-1.5 text-[#191817]">
+                                <CheckCircleIcon size={14} className="text-[#2D6638] shrink-0" />
+                                <span><b>Apple Reminders:</b> Task Alarms (Requires Approval)</span>
+                              </div>
+                              <div className="flex items-center gap-1.5 text-[#191817]">
+                                <CheckCircleIcon size={14} className="text-[#2D6638] shrink-0" />
+                                <span><b>Apple Notes:</b> Dossiers & Passes (Requires Approval)</span>
+                              </div>
+                            </div>
+                          </div>
+                        </div>
+                      ))}
+                    </div>
+                  )}
+                </div>
+
+                {/* Booking Productivity Workflow Interactive Preview */}
+                <div className="p-5 rounded-2xl bg-white border border-[#E8E5DC] shadow-xs space-y-4">
+                  <div>
+                    <h4 className="font-semibold text-sm text-[#191817] flex items-center gap-2">
+                      <SparklesIcon size={16} className="text-[#C85A32]" />
+                      <span>Native Booking Productivity Sync</span>
+                    </h4>
+                    <p className="text-xs text-[#6B665E] mt-0.5">
+                      Test end-to-end sync of a confirmed booking into local applications with cryptographic action previews and single-use approval tokens.
+                    </p>
+                  </div>
+
+                  <div className="flex flex-col sm:flex-row gap-2">
+                    <input
+                      type="text"
+                      value={syncBookingCode}
+                      onChange={(e) => setSyncBookingCode(e.target.value)}
+                      placeholder="Enter Booking Code (e.g. BK-2026-001)"
+                      className="flex-1 px-3.5 py-2 rounded-xl bg-white border border-[#E8E5DC] text-xs font-mono text-[#191817] focus:border-[#C85A32] outline-none"
+                    />
+                    <button
+                      type="button"
+                      onClick={() => handlePreviewSync(syncBookingCode)}
+                      disabled={isPreviewingSync}
+                      className="px-4 py-2 rounded-xl bg-[#F4F2EC] text-[#191817] text-xs font-semibold hover:bg-[#E8E5DC] transition-colors shrink-0"
+                    >
+                      {isPreviewingSync ? "Generating Preview..." : "Preview Sync Actions"}
+                    </button>
+                  </div>
+
+                  {syncError && (
+                    <div className="p-3 rounded-xl bg-[#FDF3F2] border border-[#F5C2BE] text-xs text-[#A8382A] flex items-center gap-2">
+                      <AlertCircleIcon size={14} className="shrink-0" />
+                      <span>{syncError}</span>
+                    </div>
+                  )}
+
+                  {/* Action Preview Drawer */}
+                  {syncPreview && (
+                    <div className="p-4 rounded-xl bg-[#FAF9F5] border border-[#E8E5DC] space-y-3">
+                      <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2 border-b border-[#E8E5DC] pb-3">
+                        <div>
+                          <div className="text-xs font-semibold text-[#191817]">
+                            Action Preview for {syncPreview.event_title} ({syncPreview.booking_code})
+                          </div>
+                          <div className="text-[10px] text-[#8E897F] font-mono mt-0.5">
+                            SHA-256 Digest: {syncPreview.action_digest.substring(0, 24)}... • Token TTL: {syncPreview.expires_in_seconds}s
+                          </div>
+                        </div>
+                        <Badge variant="terracotta">Approval Required</Badge>
+                      </div>
+
+                      <div className="grid grid-cols-1 md:grid-cols-3 gap-3">
+                        {syncPreview.actions?.map((act: any, idx: number) => (
+                          <div key={idx} className="p-3 rounded-lg bg-white border border-[#E8E5DC] space-y-1.5">
+                            <div className="text-[10px] uppercase font-bold text-[#C85A32] tracking-wider">
+                              {act.target_app}
+                            </div>
+                            <div className="text-xs font-semibold text-[#191817]">
+                              {act.summary}
+                            </div>
+                            <div className="text-[10px] text-[#8E897F] font-mono truncate">
+                              Ref: {act.payload?.booking_ref || act.payload?.title}
+                            </div>
+                          </div>
+                        ))}
+                      </div>
+
+                      <div className="flex items-center justify-end gap-2 pt-2">
+                        <button
+                          type="button"
+                          onClick={() => setSyncPreview(null)}
+                          className="px-3 py-1.5 rounded-lg text-xs text-[#6B665E] hover:text-[#191817]"
+                        >
+                          Cancel
+                        </button>
+                        <button
+                          type="button"
+                          onClick={handleExecuteSync}
+                          disabled={isExecutingSync}
+                          className="px-4 py-1.5 rounded-xl bg-[#2D6638] text-white text-xs font-semibold hover:bg-[#23522C] transition-colors shadow-xs"
+                        >
+                          {isExecutingSync ? "Executing Native Mutations..." : "Authorize & Execute Sync"}
+                        </button>
+                      </div>
+                    </div>
+                  )}
+
+                  {/* Execution Results Display */}
+                  {syncExecutionResult && (
+                    <div className="p-4 rounded-xl bg-[#F4F9F4] border border-[#C8E4C8] space-y-2">
+                      <div className="flex items-center gap-2">
+                        <CheckCircleIcon size={16} className="text-[#2D6638]" />
+                        <span className="text-xs font-semibold text-[#2D6638]">
+                          {syncExecutionResult.message}
+                        </span>
+                      </div>
+                      <div className="grid grid-cols-1 sm:grid-cols-3 gap-2 mt-2">
+                        {syncExecutionResult.results?.map((res: any, idx: number) => (
+                          <div key={idx} className="p-2.5 rounded-lg bg-white border border-[#C8E4C8] text-xs">
+                            <div className="font-semibold text-[#191817] capitalize">
+                              {res.adapter}
+                            </div>
+                            <div className="text-[10px] text-[#2D6638] font-mono mt-0.5 truncate">
+                              ID: {res.external_ref_id || "OK"}
+                            </div>
+                          </div>
+                        ))}
+                      </div>
+                    </div>
+                  )}
+                </div>
+
+                {/* Audit Ledger Telemetry */}
+                <div className="space-y-3">
+                  <div className="text-xs font-semibold uppercase tracking-wider text-[#8E897F]">
+                    Recent Device Audit Ledger ({ucgAuditList.length})
+                  </div>
+                  {ucgAuditList.length === 0 ? (
+                    <div className="p-4 text-center text-xs text-[#8E897F] bg-white rounded-xl border border-[#E8E5DC]">
+                      No audit operations recorded yet.
+                    </div>
+                  ) : (
+                    <div className="overflow-x-auto rounded-xl border border-[#E8E5DC] bg-white">
+                      <table className="w-full text-left text-xs">
+                        <thead className="bg-[#FAF9F5] border-b border-[#E8E5DC] text-[10px] text-[#8E897F] uppercase tracking-wider font-semibold">
+                          <tr>
+                            <th className="px-3.5 py-2">Timestamp</th>
+                            <th className="px-3.5 py-2">Adapter</th>
+                            <th className="px-3.5 py-2">Action</th>
+                            <th className="px-3.5 py-2">Status</th>
+                            <th className="px-3.5 py-2">Native Ref</th>
+                          </tr>
+                        </thead>
+                        <tbody className="divide-y divide-[#E8E5DC]">
+                          {ucgAuditList.slice(0, 10).map((row: any) => (
+                            <tr key={row.id} className="hover:bg-[#FAF9F5]/50">
+                              <td className="px-3.5 py-2 text-[#6B665E] font-mono text-[10px]">
+                                {new Date(row.timestamp).toLocaleTimeString()}
+                              </td>
+                              <td className="px-3.5 py-2 font-medium text-[#191817]">
+                                {row.adapter_name}
+                              </td>
+                              <td className="px-3.5 py-2 text-[#6B665E]">
+                                {row.action_name}
+                              </td>
+                              <td className="px-3.5 py-2">
+                                <Badge variant={row.status === "success" ? "status" : "terracotta"}>
+                                  {row.status}
+                                </Badge>
+                              </td>
+                              <td className="px-3.5 py-2 text-[#8E897F] font-mono text-[10px] truncate max-w-[120px]">
+                                {row.external_ref_id || "—"}
+                              </td>
+                            </tr>
+                          ))}
+                        </tbody>
+                      </table>
+                    </div>
+                  )}
+                </div>
+              </div>
+            )}
+
+            {/* TAB 9: HELP & FAQ CENTRE */}
+            {activeTab === "help" && (
+              <div className="space-y-6">
+                <div className="pb-4 border-b border-[#E8E5DC]">
+                  <h3 className="font-editorial text-lg font-semibold text-[#191817]">
+                    STAGE Help & FAQ Centre
+                  </h3>
+                  <p className="text-xs text-[#6B665E]">
+                    Curated platform knowledge, operational walkthroughs, and grounded Help Agent.
+                  </p>
+                </div>
+                <div className="bg-[#08090C] rounded-2xl p-4 sm:p-6 text-white border border-white/10">
+                  <HelpFaqSection currentRole={currentUser?.role} />
+                </div>
+              </div>
+            )}
           </div>
         </div>
 
@@ -1175,4 +1651,3 @@ export function SettingsModal({ isOpen, onClose }: SettingsModalProps) {
     ? createPortal(modalContent, document.body)
     : null;
 }
-

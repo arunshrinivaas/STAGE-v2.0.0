@@ -34,13 +34,19 @@ export function LedgerDetailsModal({
 
   if (!isOpen || !entry) return null;
 
-  // Deterministic 70/20/10 calculations from gross proceeds
+  const isVoluntaryDonation = entry.contributionType === "voluntary_donation";
   const gross = entry.grossProceeds || 0;
-  const performerShare = Math.round(gross * 0.70);
-  const causeShare = Math.round(gross * 0.20);
-  const platformFee = Math.round(gross * 0.10);
+  const causePct = isVoluntaryDonation ? 100 : (entry.pledgedPercentage || 70);
+  const causeShare = entry.impactAmount != null
+    ? entry.impactAmount
+    : Math.round((gross * causePct) / 100);
+  const remainder = Math.max(0, Math.round((gross - causeShare) * 100) / 100);
+  const performerPct = isVoluntaryDonation ? 0 : Math.round(((100 - causePct) / 2) * 100) / 100;
+  const venuePct = isVoluntaryDonation ? 0 : Math.round((100 - causePct - performerPct) * 100) / 100;
+  const performerShare = isVoluntaryDonation ? 0 : Math.floor(remainder / 2);
+  const venueShare = isVoluntaryDonation ? 0 : Math.round((remainder - performerShare) * 100) / 100;
 
-  // Deterministic pseudo-hash for verifiable proof
+  // Deterministic reference identifier for demonstration tracing
   const ledgerProofHash = `sha256_${entry.id}_${entry.causeId}_${gross}`.slice(0, 32);
 
   const modalContent = (
@@ -64,11 +70,13 @@ export function LedgerDetailsModal({
                   Settlement Record #{entry.id}
                 </h2>
                 <Badge variant="status" size="sm">
-                  Verified Allocation
+                  {isVoluntaryDonation ? "100% Voluntary Donation" : "Recorded Allocation"}
                 </Badge>
               </div>
               <p className="text-xs text-[#6B665E]">
-                Deterministic 70/20/10 Financial Settlement Audit
+                {isVoluntaryDonation
+                  ? "Model 3 Voluntary Endowment Ledger Record (Simulated)"
+                  : "Deterministic Net Distributable Allocation Record (Not Externally Audited)"}
               </p>
             </div>
           </div>
@@ -83,11 +91,11 @@ export function LedgerDetailsModal({
 
         {/* Body */}
         <div className="p-6 overflow-y-auto space-y-5">
-          {/* Gross Box Office */}
+          {/* Gross / Distributable Amount */}
           <div className="p-4 bg-white border border-[#E8E5DC] rounded-2xl flex items-center justify-between">
             <div>
               <div className="text-[10px] font-mono uppercase text-[#8E897F]">
-                Gross Ticket Proceeds
+                {isVoluntaryDonation ? "Voluntary Contribution Amount" : "Recorded Net Distributable Proceeds"}
               </div>
               <div className="font-editorial text-2xl font-bold text-[#191817] mt-0.5">
                 {entry.currency} {gross.toLocaleString()}
@@ -95,32 +103,23 @@ export function LedgerDetailsModal({
             </div>
             <div className="text-right">
               <span className="inline-flex items-center gap-1 px-2.5 py-1 rounded-full text-xs font-semibold bg-[#EDF5ED] text-[#2D6638]">
-                <CheckCircleIcon size={12} /> {entry.ticketsSold} Tickets Sold
+                <CheckCircleIcon size={12} />{" "}
+                {isVoluntaryDonation ? "Direct Endowment" : `${entry.ticketsSold} Tickets Sold`}
               </span>
             </div>
           </div>
 
-          {/* Exact 70/20/10 Split Breakdown */}
+          {/* Tripartite / Model 3 Breakdown */}
           <div className="p-4 bg-white border border-[#E8E5DC] rounded-2xl space-y-3">
             <div className="text-xs font-semibold text-[#191817] flex items-center justify-between">
-              <span>Audited Partitioning</span>
-              <span className="text-[10px] font-mono text-[#8E897F]">Exact Formula</span>
+              <span>Authoritative Allocation Breakdown</span>
+              <span className="text-[10px] font-mono text-[#8E897F]">0% Hidden Platform Fee</span>
             </div>
 
             <div className="space-y-2 text-xs">
-              <div className="flex items-center justify-between p-2.5 rounded-xl bg-[#FBF0EB] border border-[#F8D2C9]">
-                <div>
-                  <div className="font-semibold text-[#C85A32]">70% Performer Share</div>
-                  <div className="text-[10px] text-[#6B665E]">Direct artist remuneration</div>
-                </div>
-                <div className="font-mono font-bold text-sm text-[#C85A32]">
-                  {entry.currency} {performerShare.toLocaleString()}
-                </div>
-              </div>
-
               <div className="flex items-center justify-between p-2.5 rounded-xl bg-[#EDF5ED] border border-[#CFE4CF]">
                 <div>
-                  <div className="font-semibold text-[#2D6638]">20% Cause Pool</div>
+                  <div className="font-semibold text-[#2D6638]">{causePct}% Cause / Public Benefit</div>
                   <div className="text-[10px] text-[#6B665E]">{entry.causeTitle}</div>
                 </div>
                 <div className="font-mono font-bold text-sm text-[#2D6638]">
@@ -128,15 +127,29 @@ export function LedgerDetailsModal({
                 </div>
               </div>
 
-              <div className="flex items-center justify-between p-2.5 rounded-xl bg-[#F4F2EC] border border-[#E8E5DC]">
-                <div>
-                  <div className="font-semibold text-[#191817]">10% Platform Fee</div>
-                  <div className="text-[10px] text-[#6B665E]">Statutory compliance & operations</div>
-                </div>
-                <div className="font-mono font-bold text-sm text-[#191817]">
-                  {entry.currency} {platformFee.toLocaleString()}
-                </div>
-              </div>
+              {!isVoluntaryDonation && (
+                <>
+                  <div className="flex items-center justify-between p-2.5 rounded-xl bg-[#FBF0EB] border border-[#F8D2C9]">
+                    <div>
+                      <div className="font-semibold text-[#C85A32]">{performerPct}% Performer Share</div>
+                      <div className="text-[10px] text-[#6B665E]">Performing artist allocation</div>
+                    </div>
+                    <div className="font-mono font-bold text-sm text-[#C85A32]">
+                      {entry.currency} {performerShare.toLocaleString()}
+                    </div>
+                  </div>
+
+                  <div className="flex items-center justify-between p-2.5 rounded-xl bg-[#F4F2EC] border border-[#E8E5DC]">
+                    <div>
+                      <div className="font-semibold text-[#191817]">{venuePct}% Venue Provider Share</div>
+                      <div className="text-[10px] text-[#6B665E]">Venue hosting & stage operations</div>
+                    </div>
+                    <div className="font-mono font-bold text-sm text-[#191817]">
+                      {entry.currency} {venueShare.toLocaleString()}
+                    </div>
+                  </div>
+                </>
+              )}
             </div>
           </div>
 
@@ -196,4 +209,3 @@ export function LedgerDetailsModal({
     ? createPortal(modalContent, document.body)
     : null;
 }
-

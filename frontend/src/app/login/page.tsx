@@ -43,7 +43,7 @@ type AuthTab = "signin" | "register";
 function LoginContent() {
   const router = useRouter();
   const searchParams = useSearchParams();
-  const redirectPath = searchParams.get("redirect") || "/dashboard";
+  const redirectPath = searchParams.get("redirect") || "/";
 
   const { currentUser, login, demoLogin, register, setRole, setDemoMode } =
     useStageStore();
@@ -88,15 +88,13 @@ function LoginContent() {
     return () => clearInterval(timer);
   }, []);
 
-  // Redirect if already authenticated
+  // Redirect to common homepage if already authenticated
   useEffect(() => {
     if (currentUser) {
       if (currentUser.role === "admin") {
         setDemoMode(true);
-        router.push("/dashboard/command");
-      } else {
-        router.push(`/dashboard/${currentUser.role}`);
       }
+      router.push("/");
     }
   }, [currentUser, router, setDemoMode]);
 
@@ -108,10 +106,8 @@ function LoginContent() {
       const user = await login(email, password);
       if (user.role === "admin") {
         setDemoMode(true);
-        router.push("/dashboard/command");
-      } else {
-        router.push(`/dashboard/${user.role}`);
       }
+      router.push("/");
     } catch (err: any) {
       setErrorMessage(
         err?.message || "Invalid credentials. Try using one-click demo login below."
@@ -138,7 +134,7 @@ function LoginContent() {
         organization: regRole === "organiser" ? regOrg : undefined,
         focusArea: regRole === "organiser" ? regFocus : undefined,
       });
-      router.push(`/dashboard/${user.role}`);
+      router.push("/");
     } catch (err: any) {
       setErrorMessage(err?.message || "Registration failed. Please check inputs.");
     } finally {
@@ -153,19 +149,14 @@ function LoginContent() {
       const user = await demoLogin(role);
       if (role === "admin") {
         setDemoMode(true);
-        router.push("/dashboard/command");
       } else {
         setDemoMode(false);
         setRole(role);
-        router.push(`/dashboard/${role}`);
       }
+      router.push("/");
     } catch (err: any) {
       setErrorMessage("Demo sign in failed. Using offline fallback persona.");
-      if (role === "admin") {
-        router.push("/dashboard/command");
-      } else {
-        router.push(`/dashboard/${role}`);
-      }
+      router.push("/");
     } finally {
       setIsSubmitting(false);
     }
@@ -798,7 +789,7 @@ function LoginContent() {
                           localStorage.setItem("stage_current_user", JSON.stringify(res.user));
                         } catch {}
                         setSocialModalOpen(false);
-                        router.push(`/dashboard/${res.user.role}`);
+                        router.push("/");
                       } catch (err: any) {
                         setPhoneStatusMsg(err?.message || "Invalid OTP code. Use 123456.");
                       } finally {
@@ -830,7 +821,7 @@ function LoginContent() {
                       disabled={phoneSubmitting}
                       className="w-full py-2.5 rounded-xl bg-[#C85A32] hover:bg-[#D96B43] text-white text-xs font-semibold shadow-md transition-colors"
                     >
-                      {phoneSubmitting ? "Verifying..." : "Verify & Enter Workspace →"}
+                      {phoneSubmitting ? "Verifying..." : "Verify & Continue →"}
                     </button>
 
                     <button

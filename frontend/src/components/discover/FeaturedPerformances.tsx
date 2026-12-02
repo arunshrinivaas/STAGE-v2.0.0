@@ -157,12 +157,29 @@ export function FeaturedPerformances({
                     <div className="absolute inset-0 bg-gradient-to-t from-black/60 via-transparent to-transparent" />
 
                     {/* Top Badges */}
-                    <div className="absolute top-3 left-3 flex items-center gap-1.5">
+                    <div className="absolute top-3 left-3 flex items-center gap-1.5 flex-wrap">
                       <Badge variant="dark" size="sm">
                         {event.artForm}
                       </Badge>
+                      {(event.eventModel === "model_2_open_talent" || event.event_model === "model_2_open_talent") ? (
+                        <span className="px-2 py-0.5 rounded-full text-[10px] font-semibold bg-[#2B4C7E] text-white shadow-2xs">
+                          Model 2: Open Talent
+                        </span>
+                      ) : (event.eventModel === "model_3_cause_driven" || event.event_model === "model_3_cause_driven") ? (
+                        <span className="px-2 py-0.5 rounded-full text-[10px] font-semibold bg-[#2D6638] text-white shadow-2xs">
+                          Model 3: Cause Performance
+                        </span>
+                      ) : (event.eventModel === "model_1_commercial" || event.event_model === "model_1_commercial") ? (
+                        <span className="px-2 py-0.5 rounded-full text-[10px] font-semibold bg-[#C85A32] text-white shadow-2xs">
+                          Model 1: Fundraising Concert
+                        </span>
+                      ) : (
+                        <span className="px-2 py-0.5 rounded-full text-[10px] font-semibold bg-[#5A554D] text-white shadow-2xs">
+                          Legacy Unclassified
+                        </span>
+                      )}
                       {event.featured && (
-                        <span className="px-2 py-0.5 rounded-full text-[10px] font-semibold bg-[#C85A32] text-white flex items-center gap-1">
+                        <span className="px-2 py-0.5 rounded-full text-[10px] font-semibold bg-white/20 backdrop-blur-xs text-white flex items-center gap-1">
                           <SparklesIcon size={10} /> Spotlight
                         </span>
                       )}
@@ -257,7 +274,13 @@ export function FeaturedPerformances({
                       className="inline-flex items-center gap-1.5 px-4 py-2 rounded-full bg-[#191817] text-white hover:bg-[#C85A32] font-medium text-xs transition-colors shadow-2xs"
                     >
                       <TicketIcon size={13} />
-                      <span>Reserve</span>
+                      <span>
+                        {(event.eventModel === "model_2_open_talent" || event.event_model === "model_2_open_talent")
+                          ? (event.ticketingType === "open_walkin" ? "Open Walk-in" : "Free RSVP")
+                          : (event.eventModel === "model_3_cause_driven" || event.event_model === "model_3_cause_driven")
+                          ? (event.ticketingType === "paid_pass" ? "Reserve Pass" : "Community Free Entry")
+                          : "Reserve Pass"}
+                      </span>
                     </button>
                   </div>
                 </div>
@@ -269,4 +292,3 @@ export function FeaturedPerformances({
     </section>
   );
 }
-
